@@ -1,0 +1,11 @@
+# The Rust image owns the toolchain and its musl target. The workspace override
+# would select another compiler when Cargo runs after COPY.
+rust-toolchain.toml
+.git
+.github
+.claude
+.codex
+target
+dist
+**/.env
+**/.env.*
