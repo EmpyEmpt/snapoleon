@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetDesktopWi
 use super::{CursorSprite, Grab, WindowGrab};
 use crate::{CaptureOptions, ElementInfo, MonitorInfo, WindowInfo};
 
-pub(crate) use desktop::IconsGuard;
+pub(crate) use desktop::{IconsGuard, interactive_session};
 pub(crate) use window::list_with_transients as windows_with_transients;
 
 pub(crate) fn init() {
@@ -46,8 +46,17 @@ pub(crate) fn cursor_sprite() -> Option<CursorSprite> {
     cursor::sprite()
 }
 
+// A service or SSH process can enumerate a virtual display without access to its pixels.
+fn require_desktop() -> Result<()> {
+    if interactive_session() == Some(false) {
+        return Err(Error::Other(anyhow::anyhow!(t("capture.error.noninteractive").into_owned())));
+    }
+    Ok(())
+}
+
 /// `region` is inside `m.rect`, in virtual-desktop pixels.
 pub(crate) fn grab_monitor(m: &MonitorInfo, region: Rect, o: &CaptureOptions) -> Result<Grab> {
+    require_desktop()?;
     if m.hdr && o.hdr == snap_core::settings::HdrMode::Auto {
         match wgc::capture_monitor(m, region) {
             Ok(g) => return Ok(g),
@@ -76,6 +85,7 @@ pub(crate) fn grab_window(id: u64, o: &CaptureOptions) -> Result<WindowGrab> {
 
     // A dialog can disappear while WGC starts. Its old rectangle is never a substitute for its pixels.
     let before = frame()?;
+    require_desktop()?;
     let grab = wgc::capture_window(hwnd, before, o);
     if frame()? != before {
         return Err(crate::labels::window_changed());

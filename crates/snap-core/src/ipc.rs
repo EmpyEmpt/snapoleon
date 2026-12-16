@@ -101,9 +101,12 @@ pub struct GrabInfo {
     pub tone_mapped: bool,
 }
 
-/// The privacy permissions of one process. Always true where the OS has no such per-app permission.
+/// The privacy permissions and desktop access of one process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Permissions {
+    /// Windows can expose a monitor to a service without allowing desktop capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interactive_session: Option<bool>,
     pub screen_recording: bool,
     pub accessibility: bool,
     pub input_monitoring: bool,

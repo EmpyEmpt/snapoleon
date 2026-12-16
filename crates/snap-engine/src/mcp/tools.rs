@@ -379,14 +379,15 @@ fn permissions() -> Output {
         Some(app) => json!({ "running": true, "version": app.version, "pid": app.pid, "permissions": app.permissions }),
         None => json!({ "running": snap_platform::ipc::instance_running() }),
     };
-    let value = json!({ "server": agent::permissions(), "app": app });
+    let mut value = json!({ "server": agent::permissions(), "app": app });
+    if value["server"]["interactive_session"] == false {
+        value["hint"] = json!(t("capture.error.noninteractive"));
+    }
     #[cfg(target_os = "macos")]
-    let value = {
-        let mut value = value;
+    {
         value["server_host_app"] = json!(agent::host_app());
         value["hint"] = json!(t("mcp.permissions.hint"));
-        value
-    };
+    }
     Output::data(value)
 }
 

@@ -29,6 +29,11 @@ Use `& $snap install-cli` to repair the entry or `& $snap install-cli --remove` 
 pre-existing PATH entries alone. Compare `doctor`'s `exe` and `on_path` if another copy runs first.
 The MSI installs under `$env:ProgramFiles\Snapoleon` and registers the machine PATH. Portable copies leave PATH alone.
 
+An SSH shell or Windows service can list a virtual monitor without being able to capture it. Check
+`permissions.interactive_session` in `doctor --json` or `server.interactive_session` in MCP `permissions`.
+When it is false, launch the CLI or MCP server inside the signed-in desktop session. OCR and QR decoding of
+existing files still work over SSH. A true value identifies the interactive window station, even if the desktop is locked.
+
 Use `snapoleon.exe` in PowerShell, cmd and MCP configurations. It is a console program, so PowerShell waits
 for it and sets `$LASTEXITCODE`. Desktop shortcuts use `snapoleon-gui.exe` to launch without a console.
 

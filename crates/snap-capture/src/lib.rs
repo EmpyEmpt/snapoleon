@@ -25,6 +25,13 @@ pub fn ensure_dpi_aware() {
     platform::init();
 }
 
+/// Whether this Windows process runs on an interactive window station. `None` if
+/// Windows won't report the flags. This does not indicate whether the desktop is locked.
+#[cfg(windows)]
+pub fn interactive_session() -> Option<bool> {
+    platform::interactive_session()
+}
+
 /// Connected monitors, primary first, then left-to-right / top-to-bottom.
 pub fn monitors() -> Result<Vec<MonitorInfo>> {
     ensure_dpi_aware();

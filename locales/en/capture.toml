@@ -78,6 +78,7 @@ link = "Link"
 toolbar = "Toolbar"
 
 [capture.error]
+noninteractive = "This Windows session has no interactive desktop. Run Snapoleon from the signed-in user's desktop to capture the screen."
 missing_window = "Window {id} is closed or no longer available. Run list_windows or `snapoleon list windows` again to get a current ID."
 no_window_id = "The window is gone or has no native window ID."
 minimized = "Restore the minimized window before capturing it."

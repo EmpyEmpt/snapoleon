@@ -74,8 +74,13 @@ pub fn grab(engine: &Engine, target: GrabTarget, cursor: bool, out: &Path) -> Re
 
 /// The privacy permissions of this process.
 pub fn permissions() -> Permissions {
+    #[cfg(windows)]
+    let interactive_session = snap_capture::interactive_session();
+    #[cfg(not(windows))]
+    let interactive_session = None;
     Permissions {
-        screen_recording: permissions::granted(Perm::ScreenRecording),
+        interactive_session,
+        screen_recording: interactive_session != Some(false) && permissions::granted(Perm::ScreenRecording),
         accessibility: permissions::granted(Perm::Accessibility),
         input_monitoring: permissions::granted(Perm::InputMonitoring),
         microphone: permissions::granted(Perm::Microphone),

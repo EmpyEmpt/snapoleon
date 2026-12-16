@@ -146,7 +146,11 @@ fn print_report(r: &Value) {
             println!("{hint}");
         }
     } else {
-        println!("{}", t("cli.doctor.no_permissions"));
+        if r["permissions"]["interactive_session"] == false {
+            println!("{}", t("capture.error.noninteractive"));
+        } else {
+            println!("{}", t("cli.doctor.no_permissions"));
+        }
         #[cfg(windows)]
         if r["on_path"].is_null() {
             if r["portable"] == false {
