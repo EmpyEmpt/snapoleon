@@ -78,6 +78,13 @@ link = "Link"
 toolbar = "Toolbar"
 
 [capture.error]
+missing_window = "Window {id} is closed or no longer available. Run list_windows or `snapoleon list windows` again to get a current ID."
+no_window_id = "The window is gone or has no native window ID."
+minimized = "Restore the minimized window before capturing it."
+window_changed = "The window changed size or position during capture. Try again when it stops moving."
+window_failed = "Windows could not capture this window: {reason}"
+empty_frame = "Windows returned a fully transparent frame. Restore the window and try again."
+frame_timeout = "Windows did not deliver a frame in time."
 backend_crashed = "The screen capture service of this desktop failed. Run Snapoleon in an X11 session or install a desktop portal."
 input_blocked = "Input was blocked. The target window may be running as administrator."
 

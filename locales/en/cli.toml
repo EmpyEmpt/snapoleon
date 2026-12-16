@@ -4,7 +4,7 @@ about = "Screenshots, recording, OCR and sharing"
 [cli.error]
 line = "Error: {message}"
 no_command = "Nothing to do. Run snapoleon --help to see the commands."
-need_target = "Choose what to capture: --region, --window, --monitor, --all or --element."
+need_target = "Choose what to capture: --region, --window, --window-id, --monitor, --all or --element."
 needs_app = "This command is handled by the Snapoleon app, which is not running."
 bad_region = "Use four whole numbers: x,y,w,h. Width and height must be above zero."
 
@@ -57,7 +57,8 @@ path = "Image to pin"
 
 [cli.arg.capture]
 region = "Capture a rectangle of the desktop, in physical pixels"
-window = "Capture the window whose title contains this text"
+window = "Capture a window matching this title or app name"
+window_id = "Capture a window by its ID from list windows"
 monitor = "Capture one monitor (0 is the primary)"
 all = "Capture all monitors as one image"
 element = "Capture the interface element under the cursor"

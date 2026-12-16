@@ -94,9 +94,16 @@ pub(crate) fn area_pixels(monitors: &[MonitorInfo], area: Rect, o: &CaptureOptio
 }
 
 pub(crate) fn capture_window(id: u64, o: &CaptureOptions) -> Result<Capture> {
-    let (grab, info) =
-        rayon::join(|| platform::grab_window(id, o), || platform::windows().ok().and_then(|ws| ws.into_iter().find(|w| w.id == id)));
+    let (grab, info) = rayon::join(
+        || platform::grab_window(id, o),
+        || crate::windows_with_transients().ok().and_then(|ws| ws.into_iter().find(|w| w.id == id)),
+    );
     let grab = grab?;
+    // The coordinate mapping and the window pixels come from concurrent OS calls.
+    #[cfg(windows)]
+    if info.as_ref().is_some_and(|w| w.rect != grab.screen_rect) {
+        return Err(crate::labels::window_changed());
+    }
     let monitors = platform::monitors().unwrap_or_default();
     let scale = dominant(&monitors, grab.screen_rect).map_or(1.0, |m| m.scale_factor);
 
@@ -113,6 +120,7 @@ pub(crate) fn capture_window(id: u64, o: &CaptureOptions) -> Result<Capture> {
     let mut cap = Capture::new(CaptureKind::Window, image, screen_rect, scale);
     cap.tone_mapped = grab.tone_mapped;
     cap.context = info.as_ref().map(|w| window_context(w, true)).unwrap_or_default();
+    cap.window = info.map(Box::new);
     cap.context.monitor_name = dominant(&monitors, screen_rect).map(|m| m.name.clone());
     Ok(cap)
 }

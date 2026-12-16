@@ -14,6 +14,7 @@ no_last_region = "No region has been captured yet."
 no_foreground_window = "No window is in the foreground."
 no_monitor = "No display was found."
 no_window = 'No window matches "{title}".'
+empty_window_name = "Enter part of the window title or app name."
 no_element = "No interface element was found under the cursor."
 no_preset = 'There is no beautify preset named "{name}".'
 unknown_destination = 'There is no upload destination with the id "{id}".'
@@ -95,6 +96,8 @@ unknown_host = "your terminal or agent app"
 app_failed = "The Snapoleon app could not take the screenshot."
 
 [mcp.windows]
+list = "List windows front to back, with id, title, app and physical bounds. Windows also reports owned popups, root_owner_id, scale_factor and monitor-relative logical_rect. When screen_recording is false the titles are empty (see hint)."
+capture = "Capture one window by id from list_windows or by part of its title or app name. Use capture_region for the visible desktop including separate menus and dialogs. On Windows, window.scale_factor maps logical units to physical pixels. The top-level scale describes the preview."
 no_titles = "Window titles are empty because the app that started this server ({host}) does not have Screen Recording. capture_window with a title still works: captures go through the Snapoleon app."
 
 [mcp.permissions]

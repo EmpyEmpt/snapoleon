@@ -95,7 +95,10 @@ pub fn tone_map(fp16: &[u8], width: u32, height: u32, sdr_white_nits: f32, opaqu
                 for (px, dst) in src.as_chunks::<8>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
                     let half = |i: usize| luts.half[u16::from_le_bytes([px[2 * i], px[2 * i + 1]]) as usize];
                     let alpha = if opaque { 1.0 } else { half(3).clamp(0.0, 1.0) };
-                    let unpremultiply = if alpha > 0.0 && alpha < 1.0 { scale / alpha } else { scale };
+                    if alpha <= 0.0 {
+                        continue;
+                    }
+                    let unpremultiply = if alpha < 1.0 { scale / alpha } else { scale };
                     let c = [half(0) * unpremultiply, half(1) * unpremultiply, half(2) * unpremultiply];
                     let m = c[0].max(c[1]).max(c[2]);
                     let k = if m > KNEE { shoulder(m) / m } else { 1.0 };

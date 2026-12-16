@@ -1,15 +1,13 @@
 //! Windows.Graphics.Capture: occluded windows and HDR (FP16 scRGB) monitors.
 
-use std::{
-    slice, thread,
-    time::{Duration, Instant},
-};
+use std::{slice, time::Duration};
 
 use parking_lot::Mutex;
-use snap_core::{Error, Rect, Result, RgbaImage, settings::HdrMode};
+use snap_core::{Error, Rect, Result, RgbaImage, settings::HdrMode, t};
 use windows::{
+    Foundation::TypedEventHandler,
     Graphics::{
-        Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem},
+        Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem},
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
     },
     Win32::{
@@ -21,6 +19,7 @@ use windows::{
                 D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
                 ID3D11Texture2D,
             },
+            Dwm::DwmFlush,
             Dxgi::IDXGIDevice,
             Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
         },
@@ -33,7 +32,7 @@ use windows::{
     core::{Interface, factory},
 };
 
-use super::{com, hdr, monitors, os_err, rect_of};
+use super::{com, hdr, monitors, os_err, rect_of, window};
 use crate::{
     MonitorInfo,
     platform::{Grab, WindowGrab},
@@ -75,9 +74,8 @@ fn d3d() -> Result<D3d> {
     }
     .map_err(|e| os_err("D3D11CreateDevice", e))?;
     let (device, context) = (device.expect("device returned on success"), context.expect("context returned on success"));
-    if let Ok(mt) = context.cast::<ID3D11Multithread>() {
-        let _ = unsafe { mt.SetMultithreadProtected(true) };
-    }
+    let mt = context.cast::<ID3D11Multithread>().map_err(|e| os_err("ID3D11Multithread", e))?;
+    let _ = unsafe { mt.SetMultithreadProtected(true) };
     let dxgi: IDXGIDevice = device.cast().map_err(|e| os_err("IDXGIDevice", e))?;
     let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
         .and_then(|d| d.cast())
@@ -100,41 +98,110 @@ struct RawFrame {
     data: Vec<u8>,
 }
 
-/// Capture one frame of `item`, copying only `crop` (frame-relative; whole content when `None`).
-fn grab_frame(item: &GraphicsCaptureItem, fp16: bool, crop: Option<Rect>) -> Result<RawFrame> {
-    com::ensure();
+enum Target {
+    Monitor { crop: Rect },
+    Window { id: u64, visible: Rect, outer: Rect },
+}
+
+impl Target {
+    /// The startup size of a WGC item can include invisible borders even when the frame omits them.
+    fn crop(&self, content: Rect) -> Result<Rect> {
+        let crop = match *self {
+            Self::Monitor { crop } => crop,
+            Self::Window { visible, .. } if content.size() == visible.size() => content,
+            Self::Window { visible, outer, .. } if content.size() == outer.size() => visible.relative_to(outer.origin()),
+            Self::Window { .. } => return Err(crate::labels::window_changed()),
+        };
+        if crop.intersect(content) != Some(crop) {
+            return Err(crate::labels::window_changed());
+        }
+        Ok(crop)
+    }
+}
+
+/// Let DWM present after capture starts, so updates to a covered window's child surfaces can replace
+/// the initial backing image. A static window may publish only one frame. Check out the newest of
+/// both buffers without waiting for a change that might never happen.
+fn latest_frame(pool: &Direct3D11CaptureFramePool, target: &Target) -> Result<Direct3D11CaptureFrame> {
+    let first = pool.TryGetNextFrame().map_err(|e| os_err("TryGetNextFrame", e))?;
+    if matches!(target, Target::Monitor { .. }) {
+        return Ok(first);
+    }
+    unsafe { DwmFlush() }.map_err(|e| os_err("DwmFlush", e))?;
+    match pool.TryGetNextFrame() {
+        Ok(next) => Ok(next),
+        // windows-rs represents a successful null result (empty pool) as Error::empty().
+        Err(e) if e.code().is_ok() => Ok(first),
+        Err(e) => Err(os_err("TryGetNextFrame", e)),
+    }
+}
+
+fn grab_frame(item: &GraphicsCaptureItem, fp16: bool, target: Target) -> Result<RawFrame> {
     let d = d3d()?;
-    let size = item.Size().map_err(|e| os_err("GraphicsCaptureItem.Size", e))?;
+    let mut size = item.Size().map_err(|e| os_err("GraphicsCaptureItem.Size", e))?;
+    if let Target::Window { outer, .. } = target {
+        size.Width = size.Width.max(outer.w as i32);
+        size.Height = size.Height.max(outer.h as i32);
+    }
     let format = if fp16 { DirectXPixelFormat::R16G16B16A16Float } else { DirectXPixelFormat::B8G8R8A8UIntNormalized };
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d.winrt, format, 2, size).map_err(|e| os_err("frame pool", e))?;
     let session = pool.CreateCaptureSession(item).map_err(|e| os_err("capture session", e))?;
     // Both are best effort: older Windows lacks the border switch, and we draw the cursor ourselves.
     let _ = session.SetIsCursorCaptureEnabled(false);
     let _ = session.SetIsBorderRequired(false);
-    session.StartCapture().map_err(|e| os_err("StartCapture", e))?;
-
+    // The WGC callback may hold a D3D lock. Only signal the worker from it, never copy pixels or wait.
+    enum Event {
+        Ready,
+        Closed,
+    }
+    let (ready, events) = crossbeam_channel::unbounded();
+    let closed = ready.clone();
+    let on_frame = pool
+        .FrameArrived(&TypedEventHandler::new(move |_, _| {
+            let _ = ready.send(Event::Ready);
+            Ok(())
+        }))
+        .map_err(|e| os_err("FrameArrived", e))?;
+    let on_close = item
+        .Closed(&TypedEventHandler::new(move |_, _| {
+            let _ = closed.send(Event::Closed);
+            Ok(())
+        }))
+        .map_err(|e| os_err("GraphicsCaptureItem.Closed", e))?;
     let result = (|| {
-        let deadline = Instant::now() + FRAME_TIMEOUT;
-        let frame = loop {
-            match pool.TryGetNextFrame() {
-                Ok(f) => break f,
-                Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(2)),
-                Err(_) => return Err(Error::Other(anyhow::anyhow!("no frame arrived from Windows.Graphics.Capture"))),
+        session.StartCapture().map_err(|e| os_err("StartCapture", e))?;
+        match events.recv_timeout(FRAME_TIMEOUT) {
+            Ok(Event::Ready) => (),
+            Ok(Event::Closed) => {
+                return Err(match target {
+                    Target::Window { id, .. } => crate::labels::missing_window(id),
+                    Target::Monitor { .. } => os_err("GraphicsCaptureItem", "Closed"),
+                });
             }
-        };
+            Err(_) => return Err(Error::Other(anyhow::anyhow!(t("capture.error.frame_timeout").into_owned()))),
+        }
+        let frame = latest_frame(&pool, &target)?;
         let content = frame.ContentSize().map_err(|e| os_err("ContentSize", e))?;
+        let area = Rect::new(0, 0, content.Width.max(0) as u32, content.Height.max(0) as u32);
+        let crop = target.crop(area)?;
         let surface = frame.Surface().map_err(|e| os_err("frame surface", e))?;
         let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(|e| os_err("surface access", e))?;
         let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(|e| os_err("surface texture", e))?;
-        let area = Rect::new(0, 0, content.Width.max(0) as u32, content.Height.max(0) as u32);
-        let crop = crop.and_then(|c| c.intersect(area)).unwrap_or(area);
         read_texture(&d, &texture, crop, fp16)
     })();
 
+    let _ = item.RemoveClosed(on_close);
+    let _ = pool.RemoveFrameArrived(on_frame);
     let _ = session.Close();
     let _ = pool.Close();
-    if result.is_err() {
+    if result.is_err() && unsafe { d.device.GetDeviceRemovedReason() }.is_err() {
         reset_device();
+    }
+    // Closed may race the first frame or fire while the GPU copy is in progress.
+    if let Target::Window { id, .. } = target
+        && events.try_iter().any(|e| matches!(e, Event::Closed))
+    {
+        return Err(crate::labels::missing_window(id));
     }
     result
 }
@@ -142,6 +209,10 @@ fn grab_frame(item: &GraphicsCaptureItem, fp16: bool, crop: Option<Rect>) -> Res
 fn read_texture(d: &D3d, texture: &ID3D11Texture2D, crop: Rect, fp16: bool) -> Result<RawFrame> {
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     unsafe { texture.GetDesc(&mut desc) };
+    // ContentSize can exceed the allocated surface during a resize. Never index past the mapped texture.
+    if crop.intersect(Rect::new(0, 0, desc.Width, desc.Height)) != Some(crop) {
+        return Err(crate::labels::window_changed());
+    }
     desc.Usage = D3D11_USAGE_STAGING;
     desc.BindFlags = 0;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
@@ -155,6 +226,10 @@ fn read_texture(d: &D3d, texture: &ID3D11Texture2D, crop: Rect, fp16: bool) -> R
     unsafe { d.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.map_err(|e| os_err("Map", e))?;
     let bpp = if fp16 { 8 } else { 4 };
     let (row_bytes, pitch) = (crop.w as usize * bpp, mapped.RowPitch as usize);
+    if mapped.pData.is_null() || pitch < crop.right() as usize * bpp {
+        unsafe { d.context.Unmap(&staging, 0) };
+        return Err(os_err("Map", format_args!("RowPitch={pitch}, width={}", desc.Width)));
+    }
     let mut data = vec![0u8; row_bytes * crop.h as usize];
     for (row, dst) in data.chunks_exact_mut(row_bytes).enumerate() {
         let offset = (crop.y as usize + row) * pitch + crop.x as usize * bpp;
@@ -175,7 +250,11 @@ fn to_image(raw: RawFrame, sdr_white_nits: f32, opaque: bool) -> RgbaImage {
         let (b, g, r, a) = (px[0], px[1], px[2], px[3]);
         let a = if opaque { 255 } else { a };
         // WGC delivers premultiplied alpha.
-        let un = |c: u8| if a == 0 || a == 255 { c } else { ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8 };
+        let un = |c: u8| match a {
+            0 => 0,
+            255 => c,
+            _ => ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8,
+        };
         px.copy_from_slice(&[un(r), un(g), un(b), a]);
     }
     RgbaImage::from_raw(raw.width, raw.height, data).expect("buffer size matches dimensions")
@@ -187,13 +266,8 @@ pub fn capture_monitor(m: &MonitorInfo, region: Rect) -> Result<Grab> {
     let hmon = monitors::hmonitor_of(m.id);
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(|e| os_err("capture interop", e))?;
     let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(hmon) }.map_err(|e| os_err("CreateForMonitor", e))?;
-    let raw = grab_frame(&item, true, Some(region.relative_to(m.rect.origin())))?;
+    let raw = grab_frame(&item, true, Target::Monitor { crop: region.relative_to(m.rect.origin()) })?;
     Ok(Grab { image: to_image(raw, monitors::sdr_white_nits(hmon), true), tone_mapped: true })
-}
-
-fn window_rect(hwnd: HWND) -> Option<Rect> {
-    let mut r = RECT::default();
-    unsafe { GetWindowRect(hwnd, &mut r) }.ok().map(|_| rect_of(r))
 }
 
 /// Capture `hwnd` (also when covered by other windows) and crop to `visible`, its DWM frame.
@@ -201,17 +275,17 @@ pub fn capture_window(hwnd: HWND, visible: Rect, o: &crate::CaptureOptions) -> R
     com::ensure();
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(|e| os_err("capture interop", e))?;
     let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }.map_err(|e| os_err("CreateForWindow", e))?;
-    let size = item.Size().map_err(|e| os_err("GraphicsCaptureItem.Size", e))?;
-    let item_size = Rect::new(0, 0, size.Width.max(0) as u32, size.Height.max(0) as u32);
-
-    // The frame covers either the visible frame or the full window rect (with invisible borders).
-    let outer = window_rect(hwnd).unwrap_or(visible);
-    let origin = if item_size.size() == visible.size() || item_size.size() != outer.size() { visible.origin() } else { outer.origin() };
-    let crop = visible.relative_to(origin);
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut r) }.map_err(|e| os_err("GetWindowRect", e))?;
+    let target = Target::Window { id: window::id_of(hwnd), visible, outer: rect_of(r) };
 
     let hmon: HMONITOR = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     let fp16 = o.hdr == HdrMode::Auto && hdr::hdr_monitors().contains(&(hmon.0 as isize));
-    let raw = grab_frame(&item, fp16, Some(crop))?;
-    let screen_rect = Rect::new(origin.x + crop.x, origin.y + crop.y, raw.width, raw.height);
-    Ok(WindowGrab { image: to_image(raw, monitors::sdr_white_nits(hmon), false), screen_rect, tone_mapped: fp16, shadow: false })
+    let raw = grab_frame(&item, fp16, target)?;
+    let image = to_image(raw, monitors::sdr_white_nits(hmon), false);
+    // A black viewport can be legitimate. A wholly transparent frame has no visible content.
+    if image.pixels().all(|pixel| pixel[3] == 0) {
+        return Err(Error::Other(anyhow::anyhow!(t("capture.error.empty_frame").into_owned())));
+    }
+    Ok(WindowGrab { image, screen_rect: visible, tone_mapped: fp16, shadow: false })
 }

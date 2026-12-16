@@ -79,6 +79,7 @@ fn describe(w: &Window, own_pid: u32) -> Option<(i32, WindowInfo)> {
         rect,
         z: 0,
         minimized: w.is_minimized().unwrap_or(false),
+        mapping: None,
     };
     Some((w.z().unwrap_or(0), info))
 }
@@ -140,9 +141,9 @@ fn grab_listed_window(id: u64) -> Result<WindowGrab> {
         .map_err(xerr)?
         .into_iter()
         .find(|w| w.id().ok().map(u64::from) == Some(id))
-        .ok_or_else(|| Error::NotFound(format!("window {id}")))?;
+        .ok_or_else(|| crate::labels::missing_window(id))?;
     if w.is_minimized().unwrap_or(false) {
-        return Err(Error::invalid("window is minimized"));
+        return Err(Error::Other(anyhow::anyhow!(snap_core::t("capture.error.minimized").into_owned())));
     }
     let (x, y) = (w.x().map_err(xerr)?, w.y().map_err(xerr)?);
     let image = w.capture_image().map_err(xerr)?;

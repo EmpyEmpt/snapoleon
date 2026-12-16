@@ -4,6 +4,15 @@ use snap_core::{t, tf};
 
 use crate::MonitorInfo;
 
+pub(crate) fn missing_window(id: u64) -> snap_core::Error {
+    snap_core::Error::NotFound(tf("capture.error.missing_window", &[("id", &id.to_string())]))
+}
+
+#[cfg(windows)]
+pub(crate) fn window_changed() -> snap_core::Error {
+    snap_core::Error::Other(anyhow::anyhow!(t("capture.error.window_changed").into_owned()))
+}
+
 /// "Display 1 (main)" / "Display 2: DELL U2723QE", in the active language.
 pub fn monitor_label(m: &MonitorInfo) -> String {
     let n = (m.index + 1).to_string();

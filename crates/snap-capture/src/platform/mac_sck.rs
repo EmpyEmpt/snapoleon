@@ -245,6 +245,7 @@ pub(crate) fn windows() -> Result<Vec<WindowInfo>> {
             z: z as u32,
             // The list only holds windows on screen.
             minimized: false,
+            mapping: None,
         })
         .collect())
 }
@@ -492,9 +493,13 @@ fn window_screenshot(filter: &SCContentFilter, cursor: bool) -> Result<RgbaImage
 
 pub(crate) fn grab_window(id: u64, o: &CaptureOptions) -> Result<WindowGrab> {
     mac::check_capture_access()?;
-    let window_id = CGWindowID::try_from(id).map_err(|_| Error::invalid("window id"))?;
-    let not_found = || Error::NotFound(format!("window {id}"));
-    let bounds = window_list(CGWindowListOption::OptionIncludingWindow, window_id).into_iter().next().ok_or_else(not_found)?.bounds;
+    let not_found = || crate::labels::missing_window(id);
+    let window_id = CGWindowID::try_from(id).map_err(|_| not_found())?;
+    let bounds = window_list(CGWindowListOption::OptionIncludingWindow, window_id)
+        .into_iter()
+        .find(|w| w.id == window_id)
+        .ok_or_else(not_found)?
+        .bounds;
     let layout = PointLayout::current();
     let frame = pixel_rect(&layout, bounds);
 

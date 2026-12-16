@@ -2,22 +2,29 @@
 
 use std::{ffi::c_void, mem};
 
-use snap_core::{Rect, Result};
+use snap_core::{Point, Rect, Result};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT},
-        Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
-        UI::WindowsAndMessaging::{
-            EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement,
-            GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WINDOWPLACEMENT, WS_EX_APPWINDOW,
-            WS_EX_TOOLWINDOW,
+        Graphics::{
+            Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+            Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow},
+        },
+        UI::{
+            HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
+            WindowsAndMessaging::{
+                EnumChildWindows, EnumWindows, GA_ROOTOWNER, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
+                GetForegroundWindow, GetGUIThreadInfo, GetParent, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
+                GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WINDOWPLACEMENT, WS_EX_APPWINDOW,
+                WS_EX_TOOLWINDOW,
+            },
         },
     },
     core::BOOL,
 };
 
 use super::{monitors::virtual_bounds, os_err, process, rect_of};
-use crate::WindowInfo;
+use crate::{WindowInfo, WindowMapping};
 
 /// Shell and desktop windows that are visible but never meaningful capture targets.
 const SHELL_CLASSES: &[&str] = &["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow"];
@@ -71,7 +78,7 @@ pub fn pid_of(h: HWND) -> u32 {
     pid
 }
 
-fn is_cloaked(h: HWND) -> bool {
+pub(super) fn is_cloaked(h: HWND) -> bool {
     let mut cloaked = 0u32;
     let ok = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, mem::size_of::<u32>() as u32) };
     ok.is_ok() && cloaked != 0
@@ -102,26 +109,58 @@ unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> BOOL {
     true.into()
 }
 
+/// A native popup menu can have no GW_OWNER. The thread running its menu loop
+/// knows which window owns the menu, even if another application has focus.
+fn owner(h: HWND, class: &str) -> Option<HWND> {
+    let owner = unsafe { GetWindow(h, GW_OWNER) }.ok();
+    if owner.is_some() || class != "#32768" {
+        return owner;
+    }
+    let thread = unsafe { GetWindowThreadProcessId(h, None) };
+    if thread == 0 {
+        return None;
+    }
+    let mut info = GUITHREADINFO { cbSize: mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    unsafe { GetGUIThreadInfo(thread, &mut info) }.ok()?;
+    (!info.hwndMenuOwner.is_invalid()).then_some(info.hwndMenuOwner)
+}
+
+/// GetDpiForWindow can return 96 for a DPI-unaware target on a scaled display.
+/// Use the display DPI to convert physical pixels to device-independent units.
+fn display(h: HWND) -> Option<(Point, u32)> {
+    let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONULL) };
+    let mut info = MONITORINFO { cbSize: mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return None;
+    }
+    let (mut x, mut y) = (0, 0);
+    unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) }.ok()?;
+    (x != 0).then(|| (rect_of(info.rcMonitor).origin(), x))
+}
+
 /// Describe `h` if it is a window worth offering as a capture target.
-fn describe(h: HWND, own_pid: u32, desktop: Rect) -> Option<WindowInfo> {
+fn describe(h: HWND, own_pid: u32, desktop: Rect, with_transients: bool) -> Option<WindowInfo> {
     if !unsafe { IsWindowVisible(h) }.as_bool() {
         return None;
     }
     let ex = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
     let app_window = ex & WS_EX_APPWINDOW.0 != 0;
-    if ex & WS_EX_TOOLWINDOW.0 != 0 && !app_window {
+    let tool = ex & WS_EX_TOOLWINDOW.0 != 0 && !app_window;
+    if tool && !with_transients {
         return None;
     }
     let mut pid = pid_of(h);
-    if pid == own_pid || is_cloaked(h) {
+    if pid == 0 || pid == own_pid || is_cloaked(h) {
         return None;
     }
     let class = class_name(h);
     if SHELL_CLASSES.contains(&class.as_str()) {
         return None;
     }
+    let owner = if with_transients { owner(h, &class) } else { None };
+    let transient = with_transients && (owner.is_some() || matches!(class.as_str(), "#32768" | "#32770"));
     let title = title(h);
-    if title.is_empty() && !app_window {
+    if !transient && (tool || (title.is_empty() && !app_window)) {
         return None;
     }
     let minimized = is_minimized(h);
@@ -136,15 +175,40 @@ fn describe(h: HWND, own_pid: u32, desktop: Rect) -> Option<WindowInfo> {
         }
     }
     let app = process::app_info(pid);
-    let app_name = if app.name.is_empty() { class } else { app.name };
-    Some(WindowInfo { id: id_of(h), pid, title, app_name, app_id: app.exe, rect, z: 0, minimized })
+    let app_name = if app.name.is_empty() { class.clone() } else { app.name };
+    let mapping = if with_transients {
+        let window_dpi = unsafe { GetDpiForWindow(h) };
+        if window_dpi == 0 {
+            return None;
+        }
+        let root = unsafe { GetAncestor(owner.unwrap_or(h), GA_ROOTOWNER) };
+        Some(WindowMapping {
+            class_name: class,
+            owner_id: owner.map(id_of),
+            parent_id: unsafe { GetParent(h) }.ok().map(id_of),
+            root_owner_id: (!root.is_invalid()).then(|| id_of(root)),
+            window_dpi,
+            monitor: if minimized { None } else { display(h) },
+        })
+    } else {
+        None
+    };
+    Some(WindowInfo { id: id_of(h), pid, title, app_name, app_id: app.exe, rect, z: 0, minimized, mapping })
 }
 
 pub fn list() -> Result<Vec<WindowInfo>> {
+    enumerate(false)
+}
+
+pub(crate) fn list_with_transients() -> Result<Vec<WindowInfo>> {
+    enumerate(true)
+}
+
+fn enumerate(with_transients: bool) -> Result<Vec<WindowInfo>> {
     let mut handles: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), LPARAM(&mut handles as *mut _ as isize)) }.map_err(|e| os_err("EnumWindows", e))?;
     let (own_pid, desktop) = (std::process::id(), virtual_bounds());
-    let mut out: Vec<WindowInfo> = handles.into_iter().filter_map(|h| describe(h, own_pid, desktop)).collect();
+    let mut out: Vec<WindowInfo> = handles.into_iter().filter_map(|h| describe(h, own_pid, desktop, with_transients)).collect();
     for (z, w) in out.iter_mut().enumerate() {
         w.z = z as u32;
     }

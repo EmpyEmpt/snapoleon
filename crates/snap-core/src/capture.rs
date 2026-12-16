@@ -3,7 +3,7 @@ use std::fmt;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
-use crate::geom::Rect;
+use crate::geom::{Point, Rect};
 
 /// Sortable, collision-resistant id: `<ms-since-epoch base36>-<6 random base36>`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -58,6 +58,36 @@ pub enum CaptureKind {
     Recording,
 }
 
+/// A window observed during enumeration or during a window capture.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowInfo {
+    pub id: u64,
+    pub pid: u32,
+    pub title: String,
+    pub app_name: String,
+    /// Executable path when known.
+    pub app_id: Option<String>,
+    /// Visible frame, without invisible resize borders.
+    pub rect: Rect,
+    /// 0 = front-most.
+    pub z: u32,
+    pub minimized: bool,
+    /// Windows ownership and DPI for clients matching a frame to an input target.
+    pub mapping: Option<WindowMapping>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowMapping {
+    pub class_name: String,
+    pub parent_id: Option<u64>,
+    pub owner_id: Option<u64>,
+    pub root_owner_id: Option<u64>,
+    /// The DPI seen by the target, which can differ from the display's DPI.
+    pub window_dpi: u32,
+    /// Physical origin and effective DPI of the display containing most of the window.
+    pub monitor: Option<(Point, u32)>,
+}
+
 /// What was on screen when the capture happened. Feeds history search,
 /// default file names, link titles and AI alt-text.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -99,6 +129,8 @@ pub struct Capture {
     pub screen_rect: Rect,
     /// DPI scale of the monitor the capture (mostly) came from. 1.0 = 96 DPI.
     pub scale_factor: f32,
+    /// Live window IDs are useful to the caller but must never persist in history.
+    pub window: Option<Box<WindowInfo>>,
     pub context: CaptureContext,
     pub taken_at_ms: i64,
     /// True when an HDR source was tone-mapped to SDR.
@@ -113,6 +145,7 @@ impl Capture {
             image,
             screen_rect,
             scale_factor,
+            window: None,
             context: CaptureContext::default(),
             taken_at_ms: crate::now_ms(),
             tone_mapped: false,

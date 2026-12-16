@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use snap_core::{
     Capture, CaptureContext, CaptureKind, Point, Rect, RgbaImage,
-    capture::tidy_title,
+    capture::{WindowInfo, tidy_title},
     settings::{CaptureSettings, HdrMode},
 };
 
@@ -20,21 +20,6 @@ pub struct MonitorInfo {
     pub is_primary: bool,
     pub hdr: bool,
     pub refresh_hz: f32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WindowInfo {
-    pub id: u64,
-    pub pid: u32,
-    pub title: String,
-    pub app_name: String,
-    /// Executable path when known.
-    pub app_id: Option<String>,
-    /// Visible frame, without invisible resize borders.
-    pub rect: Rect,
-    /// 0 = front-most.
-    pub z: u32,
-    pub minimized: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

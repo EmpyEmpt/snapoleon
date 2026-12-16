@@ -123,6 +123,8 @@ fn capture_cmd(args: CaptureArgs, mut settings: Settings) -> Result<i32> {
         CaptureRequest::Rect(r)
     } else if let Some(title) = &args.window {
         CaptureRequest::WindowTitled(title.clone())
+    } else if let Some(id) = args.window_id {
+        CaptureRequest::Window(Some(id))
     } else if let Some(n) = args.monitor {
         CaptureRequest::Monitor(n)
     } else if args.all {
@@ -150,29 +152,24 @@ fn capture_cmd(args: CaptureArgs, mut settings: Settings) -> Result<i32> {
         return Ok(0);
     }
 
-    let steps = match &args.pipeline {
-        Some(id) => engine
-            .settings()
-            .pipeline(id)
-            .map(|p| p.steps.clone())
-            .ok_or_else(|| Error::NotFound(tf("engine.error.no_pipeline", &[("id", id)])))?,
-        None => {
-            let mut steps = Vec::new();
-            if args.copy {
-                steps.push(Step::CopyImage);
-            }
-            steps.push(Step::Save { dir: None, template: None, format });
-            steps
-        }
-    };
+    // Named pipelines run through the app so interactive steps have a UI.
+    let mut steps = Vec::new();
+    if args.copy {
+        steps.push(Step::CopyImage);
+    }
+    steps.push(Step::Save { dir: None, template: None, format });
     let (width, height, screen_rect) = (cap.image.width(), cap.image.height(), cap.screen_rect);
+    let window = cap.window.as_deref().filter(|_| args.json).map(agent::window_json);
     let save = SaveOptions { path: args.out, format, ..SaveOptions::default() };
     let outcome = engine.run_steps_with_save(cap, &steps, &save, &CliUi::new())?;
     if args.json {
         let mut value = outcome_json(&outcome);
         value["width"] = json!(width);
         value["height"] = json!(height);
-        value["screen_rect"] = json!({ "x": screen_rect.x, "y": screen_rect.y, "w": screen_rect.w, "h": screen_rect.h });
+        value["screen_rect"] = json!(screen_rect);
+        if let Some(window) = window {
+            value["window"] = window;
+        }
         print_json(&value)?;
     } else {
         print_outcome(&outcome);

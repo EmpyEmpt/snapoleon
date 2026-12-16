@@ -16,7 +16,8 @@ mod types;
 use snap_core::{Capture, CaptureContext, CaptureKind, Error, Point, Rect, Result, RgbaImage};
 
 pub use labels::{monitor_label, role_label};
-pub use types::{CaptureOptions, ElementInfo, Frozen, MonitorInfo, WindowInfo};
+pub use snap_core::capture::{WindowInfo, WindowMapping};
+pub use types::{CaptureOptions, ElementInfo, Frozen, MonitorInfo};
 
 /// Make the process per-monitor-v2 DPI aware (Windows; already-aware processes are left untouched) or connect it to
 /// the window server (macOS). Every entry point calls this; it is also safe to call early from `main`. No-op on Linux.
@@ -34,6 +35,16 @@ pub fn monitors() -> Result<Vec<MonitorInfo>> {
 /// windows and shell/desktop windows.
 pub fn windows() -> Result<Vec<WindowInfo>> {
     ensure_dpi_aware();
+    platform::windows()
+}
+
+/// Agent-facing enumeration. On Windows this includes menus and owned popups, with
+/// their ownership and DPI. Keep them out of the overlay and app-name matching.
+pub fn windows_with_transients() -> Result<Vec<WindowInfo>> {
+    ensure_dpi_aware();
+    #[cfg(windows)]
+    return platform::windows_with_transients();
+    #[cfg(not(windows))]
     platform::windows()
 }
 

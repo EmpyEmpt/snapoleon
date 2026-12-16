@@ -37,6 +37,18 @@ impl Output {
         Self { content: vec![json!({ "type": "text", "text": text })], structured: Some(value) }
     }
 
+    fn image(image: &RgbaImage, mut details: Value) -> Result<Self> {
+        let (shown, scale) = shrink(image);
+        details["width"] = json!(image.width());
+        details["height"] = json!(image.height());
+        details["image_width"] = json!(shown.width());
+        details["image_height"] = json!(shown.height());
+        details["scale"] = json!(scale);
+        let mut output = Self::data(details);
+        output.content.insert(0, image_block(&shown)?);
+        Ok(output)
+    }
+
     pub(super) fn into_result(self, is_error: bool) -> Value {
         let mut result = json!({ "content": self.content, "isError": is_error });
         if let Some(structured) = self.structured {
@@ -97,13 +109,7 @@ pub(super) fn definitions() -> Vec<Value> {
             json!({}),
             &[],
         ),
-        tool(
-            "list_windows",
-            "List windows",
-            "List the visible top-level windows, front to back, with id, title, app and position in physical pixels. When screen_recording is false the titles are empty (see hint).",
-            json!({}),
-            &[],
-        ),
+        tool("list_windows", "List windows", &t("mcp.windows.list"), json!({}), &[]),
         tool(
             "capture_screen",
             "Capture screen",
@@ -116,7 +122,7 @@ pub(super) fn definitions() -> Vec<Value> {
         tool(
             "capture_window",
             "Capture window",
-            "Take a screenshot of one window, even when other windows cover it. Give the window's title (a case-insensitive substring) or its id from list_windows.",
+            &t("mcp.windows.capture"),
             with_save_to(json!({
                 "title": { "type": "string", "description": "Part of the window title or app name." },
                 "id": { "type": "integer", "minimum": 0, "description": "Window id from list_windows." },
@@ -213,9 +219,11 @@ impl Tools {
                 self.capture(&CaptureRequest::Monitor(monitor), args)
             }
             "capture_window" => {
-                let request = match (args.get("id").and_then(Value::as_u64), args.get("title").and_then(Value::as_str)) {
-                    (Some(id), _) => CaptureRequest::Window(Some(id)),
-                    (None, Some(title)) if !title.trim().is_empty() => CaptureRequest::WindowTitled(title.to_string()),
+                let request = match (args.get("id"), args.get("title")) {
+                    (Some(id), _) => {
+                        CaptureRequest::Window(Some(id.as_u64().ok_or_else(|| Error::invalid(t("mcp.error.window_needs_target")))?))
+                    }
+                    (None, Some(Value::String(title))) if !title.trim().is_empty() => CaptureRequest::WindowTitled(title.clone()),
                     _ => return Err(Error::invalid(t("mcp.error.window_needs_target"))),
                 };
                 self.capture(&request, args)
@@ -239,23 +247,9 @@ impl Tools {
     fn capture(&mut self, request: &CaptureRequest, args: &Value) -> Result<Output> {
         let cap = agent::capture(&self.engine, request)?;
         let file = self.save_to(args, &cap.image, Some(cap.scale_factor))?;
-        let (shown, scale) = shrink(&cap.image);
-        let details = json!({
-            "capture_id": cap.id,
-            "kind": kind_name(cap.kind),
-            "width": cap.image.width(),
-            "height": cap.image.height(),
-            "image_width": shown.width(),
-            "image_height": shown.height(),
-            "scale": scale,
-            "screen_rect": rect_json(cap.screen_rect),
-            "app": cap.context.app_name,
-            "window_title": cap.context.window_title,
-            "url": cap.context.url,
-            "file": file,
-        });
-        let mut output = Output::data(details);
-        output.content.insert(0, image_block(&shown)?);
+        let mut details = capture_details(&cap);
+        details["file"] = json!(file);
+        let output = Output::image(&cap.image, details)?;
         self.captures.push_front(cap);
         self.captures.truncate(KEPT_CAPTURES);
         Ok(output)
@@ -343,25 +337,18 @@ impl Tools {
         let id =
             args.get("id").and_then(Value::as_str).ok_or_else(|| Error::invalid(tf("mcp.error.missing_argument", &[("name", "id")])))?;
         let session = self.captures.iter().find(|c| c.id.0 == id);
-        let (image, density, details) = match session {
-            Some(cap) => (
-                cap.image.clone(),
-                Some(cap.scale_factor),
-                json!({ "capture_id": cap.id, "kind": kind_name(cap.kind), "app": cap.context.app_name, "window_title": cap.context.window_title, "url": cap.context.url }),
-            ),
-            None => (self.find_image(id)?, None, entry_json(&self.history_entry(id)?)),
+        let stored;
+        let (image, density, mut details) = match session {
+            Some(cap) => (&cap.image, Some(cap.scale_factor), capture_details(cap)),
+            None => {
+                stored = self.find_image(id)?;
+                (&stored, None, entry_json(&self.history_entry(id)?))
+            }
         };
-        let (shown, scale) = shrink(&image);
-        let mut details = details;
-        if let Some(file) = self.save_to(args, &image, density)? {
+        if let Some(file) = self.save_to(args, image, density)? {
             details["file"] = json!(file);
         }
-        details["width"] = json!(image.width());
-        details["height"] = json!(image.height());
-        details["scale"] = json!(scale);
-        let mut output = Output::data(details);
-        output.content.insert(0, image_block(&shown)?);
-        Ok(output)
+        Output::image(image, details)
     }
 }
 
@@ -405,8 +392,19 @@ fn permissions() -> Output {
 
 // --- helpers --------------------------------------------------------------------------------------------------------
 
-fn rect_json(r: Rect) -> Value {
-    json!({ "x": r.x, "y": r.y, "w": r.w, "h": r.h })
+fn capture_details(cap: &Capture) -> Value {
+    let mut details = json!({
+        "capture_id": cap.id,
+        "kind": kind_name(cap.kind),
+        "screen_rect": cap.screen_rect,
+        "app": cap.context.app_name,
+        "window_title": cap.context.window_title,
+        "url": cap.context.url,
+    });
+    if let Some(window) = &cap.window {
+        details["window"] = agent::window_json(window);
+    }
+    details
 }
 
 fn kind_name(kind: CaptureKind) -> Value {

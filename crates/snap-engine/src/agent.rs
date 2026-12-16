@@ -62,6 +62,7 @@ pub fn grab(engine: &Engine, target: GrabTarget, cursor: bool, out: &Path) -> Re
                 kind: cap.kind,
                 screen_rect: cap.screen_rect,
                 scale_factor: cap.scale_factor,
+                window: cap.window,
                 context: cap.context,
                 tone_mapped: cap.tone_mapped,
             }),
@@ -119,21 +120,48 @@ pub(crate) fn monitors_json() -> Result<Vec<Value>> {
 /// out: on macOS the text input system gives every app with a text field an invisible 500x500 cursor-accessory
 /// window (`TUINSWindow`), which window lists report as an untitled Snapoleon window and which is never worth a capture.
 pub(crate) fn windows_json() -> Result<Vec<Value>> {
-    Ok(snap_capture::windows()?
+    Ok(snap_capture::windows_with_transients()?
         .iter()
-        .filter(|w| !(w.title.is_empty() && w.app_name.eq_ignore_ascii_case(snap_core::APP_NAME)))
-        .map(|w| {
-            json!({
-                "id": w.id,
-                "title": w.title,
-                "app": w.app_name,
-                "pid": w.pid,
-                "x": w.rect.x, "y": w.rect.y, "width": w.rect.w, "height": w.rect.h,
-                "z": w.z,
-                "minimized": w.minimized,
-            })
-        })
+        .filter(|w| !(cfg!(target_os = "macos") && w.title.is_empty() && w.app_name.eq_ignore_ascii_case(snap_core::APP_NAME)))
+        .map(window_json)
         .collect())
+}
+
+/// List rows and capture results use the same frame and ownership conventions.
+pub(crate) fn window_json(w: &snap_capture::WindowInfo) -> Value {
+    let mut value = json!({
+        "id": w.id,
+        "title": w.title,
+        "app": w.app_name,
+        "pid": w.pid,
+        "x": w.rect.x, "y": w.rect.y, "width": w.rect.w, "height": w.rect.h,
+        "z": w.z,
+        "minimized": w.minimized,
+    });
+    if let Some(mapping) = &w.mapping {
+        value["class_name"] = json!(mapping.class_name);
+        value["owner_id"] = json!(mapping.owner_id);
+        value["parent_id"] = json!(mapping.parent_id);
+        value["root_owner_id"] = json!(mapping.root_owner_id);
+        value["window_dpi"] = json!(mapping.window_dpi);
+        // A minimized window has a restore position in workspace coordinates, no visible desktop frame.
+        if w.minimized {
+            return value;
+        }
+        value["physical_rect"] = json!(w.rect);
+        if let Some((origin, dpi)) = mapping.monitor {
+            // Mixed-DPI desktops have no single DIP coordinate system. Anchor to the window's display.
+            let scale = f64::from(dpi) / 96.0;
+            let r = w.rect.relative_to(origin);
+            value["monitor_origin"] = json!(origin);
+            value["scale_factor"] = json!(scale);
+            value["logical_rect"] = json!({
+                "x": f64::from(r.x) / scale, "y": f64::from(r.y) / scale,
+                "w": f64::from(r.w) / scale, "h": f64::from(r.h) / scale,
+            });
+        }
+    }
+    value
 }
 
 /// Whether this process may read window titles and pixels. Without it macOS lists windows with empty titles.
@@ -201,6 +229,7 @@ mod mac {
         match (response.grab, image) {
             (Some(info), Some(image)) => {
                 let mut cap = Capture::new(info.kind, image?, info.screen_rect, info.scale_factor);
+                cap.window = info.window;
                 cap.context = info.context;
                 cap.tone_mapped = info.tone_mapped;
                 Ok(cap)

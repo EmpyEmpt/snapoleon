@@ -165,8 +165,12 @@ impl App {
         };
         match request {
             Request::Ping => answer(reply, Response::ok()),
-            Request::Action { action, pipeline, region, window_title, monitor } => {
-                match self.direct_command(action, pipeline.clone(), region, window_title, monitor, reply.clone()) {
+            Request::Action { action, pipeline, region, window_title, window_id, monitor } => {
+                let window = match window_id {
+                    Some(id) => Some(CaptureRequest::Window(Some(id))),
+                    None => window_title.map(CaptureRequest::WindowTitled),
+                };
+                match self.direct_command(action, pipeline.clone(), region, window, monitor, reply.clone()) {
                     // A non-interactive capture answers when it is done.
                     Some(command @ Command::CaptureAndRun { .. }) => self.cmds.push(command),
                     Some(command) => {
@@ -235,13 +239,13 @@ impl App {
     }
 
     /// The non-interactive form of an action, when the request carries what the overlay would
-    /// have asked the user for (a region, a window title, a monitor).
+    /// have asked the user for (a region, a window, a monitor).
     fn direct_command(
         &self,
         action: Action,
         pipeline: Option<String>,
         region: Option<snap_core::Rect>,
-        window_title: Option<String>,
+        window: Option<CaptureRequest>,
         monitor: Option<usize>,
         reply: Option<Sender<Response>>,
     ) -> Option<Command> {
@@ -251,7 +255,7 @@ impl App {
         let region_mode =
             |mode: OverlayMode| region.and_then(|r| run(CaptureRequest::Rect(r), mode_work(mode, pipeline.clone(), settings)?));
         match action {
-            Action::CaptureWindow => run(CaptureRequest::WindowTitled(window_title?), default_work()),
+            Action::CaptureWindow => run(window?, default_work()),
             Action::CaptureMonitor => run(CaptureRequest::Monitor(monitor?), default_work()),
             Action::CaptureRegion => run(CaptureRequest::Rect(region?), default_work()),
             Action::OcrRegion => region_mode(OverlayMode::Ocr),

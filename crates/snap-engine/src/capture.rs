@@ -96,6 +96,10 @@ fn monitor_under_cursor() -> Result<usize> {
 
 /// First window whose title (then app name) contains `title`, preferring windows that are not minimised.
 pub(crate) fn find_window(title: &str) -> Result<WindowInfo> {
+    // An empty substring would silently select the first window on the desktop.
+    if title.trim().is_empty() {
+        return Err(Error::invalid(t("engine.error.empty_window_name")));
+    }
     let needle = title.to_lowercase();
     let windows = snap_capture::windows()?;
     let pick =

@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    capture::{CaptureContext, CaptureKind},
+    capture::{CaptureContext, CaptureKind, WindowInfo},
     geom::Rect,
     hotkey::Action,
 };
@@ -24,6 +24,8 @@ pub enum Request {
         region: Option<Rect>,
         #[serde(default)]
         window_title: Option<String>,
+        #[serde(default)]
+        window_id: Option<u64>,
         #[serde(default)]
         monitor: Option<usize>,
     },
@@ -91,6 +93,8 @@ pub struct GrabInfo {
     pub kind: CaptureKind,
     pub screen_rect: Rect,
     pub scale_factor: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<Box<WindowInfo>>,
     #[serde(default)]
     pub context: CaptureContext,
     #[serde(default)]

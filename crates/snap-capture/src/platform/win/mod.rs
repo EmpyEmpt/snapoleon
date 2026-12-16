@@ -13,12 +13,14 @@ mod uia;
 mod wgc;
 mod window;
 
-use snap_core::{Error, Point, Rect, Result};
+use snap_core::{Error, Point, Rect, Result, t, tf};
+use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetDesktopWindow, GetShellWindow, IsWindowVisible};
 
 use super::{CursorSprite, Grab, WindowGrab};
 use crate::{CaptureOptions, ElementInfo, MonitorInfo, WindowInfo};
 
 pub(crate) use desktop::IconsGuard;
+pub(crate) use window::list_with_transients as windows_with_transients;
 
 pub(crate) fn init() {
     dpi::ensure();
@@ -57,19 +59,31 @@ pub(crate) fn grab_monitor(m: &MonitorInfo, region: Rect, o: &CaptureOptions) ->
 
 pub(crate) fn grab_window(id: u64, o: &CaptureOptions) -> Result<WindowGrab> {
     let hwnd = window::hwnd_from_id(id);
-    let frame = window::visible_frame(hwnd).ok_or_else(|| Error::NotFound(format!("window {id}")))?;
-    if window::is_minimized(hwnd) {
-        return Err(Error::invalid("window is minimized"));
+    let pid = window::pid_of(hwnd);
+    let missing = || crate::labels::missing_window(id);
+    if pid == 0 || unsafe { GetAncestor(hwnd, GA_ROOT) != hwnd || hwnd == GetDesktopWindow() || hwnd == GetShellWindow() } {
+        return Err(missing());
     }
-    match wgc::capture_window(hwnd, frame, o) {
-        Ok(g) => Ok(g),
-        Err(e) => {
-            tracing::warn!("Windows.Graphics.Capture failed ({e}); copying the window area from the screen");
-            let bounds = monitors::virtual_bounds();
-            let r = frame.intersect(bounds).ok_or_else(|| Error::invalid("window is off screen"))?;
-            Ok(WindowGrab { image: gdi::grab(r)?, screen_rect: r, tone_mapped: false, shadow: false })
+    let frame = || {
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() || window::is_cloaked(hwnd) || window::pid_of(hwnd) != pid {
+            return Err(missing());
         }
+        if window::is_minimized(hwnd) {
+            return Err(Error::Other(anyhow::anyhow!(t("capture.error.minimized").into_owned())));
+        }
+        window::visible_frame(hwnd).filter(|r| !r.is_empty()).ok_or_else(missing)
+    };
+
+    // A dialog can disappear while WGC starts. Its old rectangle is never a substitute for its pixels.
+    let before = frame()?;
+    let grab = wgc::capture_window(hwnd, before, o);
+    if frame()? != before {
+        return Err(crate::labels::window_changed());
     }
+    grab.map_err(|e| match e {
+        Error::Other(reason) => Error::Other(anyhow::anyhow!(tf("capture.error.window_failed", &[("reason", &reason.to_string())]))),
+        e => e,
+    })
 }
 
 pub(crate) fn warm_up() {

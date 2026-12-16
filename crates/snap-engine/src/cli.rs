@@ -93,7 +93,7 @@ pub enum Command {
 }
 
 #[derive(Debug, Clone, Default, Args)]
-#[command(group(clap::ArgGroup::new("target").args(["region", "window", "monitor", "all", "element"])))]
+#[command(group(clap::ArgGroup::new("target").args(["region", "window", "window_id", "monitor", "all", "element"])))]
 pub struct CaptureArgs {
     /// Capture a rectangle of the desktop, in physical pixels.
     #[arg(long, value_name = "X,Y,W,H", value_parser = parse_region)]
@@ -101,6 +101,9 @@ pub struct CaptureArgs {
     /// Capture the window whose title contains this text.
     #[arg(long, value_name = "TITLE")]
     pub window: Option<String>,
+    /// Capture one window by its id from `list windows`.
+    #[arg(long, value_name = "ID")]
+    pub window_id: Option<u64>,
     /// Capture one monitor (0 is the primary).
     #[arg(long, value_name = "N")]
     pub monitor: Option<usize>,
@@ -111,7 +114,7 @@ pub struct CaptureArgs {
     #[arg(long)]
     pub element: bool,
     /// Run this pipeline instead of the plain save.
-    #[arg(long, value_name = "ID")]
+    #[arg(long, value_name = "ID", conflicts_with_all = ["out", "format", "copy", "delay", "cursor", "json"])]
     pub pipeline: Option<String>,
     /// Write the image here ("-" for stdout).
     #[arg(long, short, value_name = "PATH")]
@@ -357,14 +360,15 @@ fn absolute(path: &str) -> String {
 /// A capture runs headless when it names its target and no pipeline (so there is nothing interactive left to do),
 /// or when it only makes sense headless (`--out`, `--copy`, `--format`, `--json`). Everything else is the app's job.
 fn capture_dispatch(a: &CaptureArgs) -> Dispatch {
-    let explicit = a.region.is_some() || a.window.is_some() || a.monitor.is_some() || a.all || a.element;
+    let window = a.window.is_some() || a.window_id.is_some();
+    let explicit = a.region.is_some() || window || a.monitor.is_some() || a.all || a.element;
     let headless_flags = a.out.is_some() || a.copy || a.format.is_some() || a.json;
     if a.pipeline.is_none() && (explicit || headless_flags) {
         return Dispatch::Headless;
     }
     let action = if a.region.is_some() {
         Action::CaptureRegion
-    } else if a.window.is_some() {
+    } else if window {
         Action::CaptureWindow
     } else if a.monitor.is_some() {
         Action::CaptureMonitor
@@ -382,6 +386,7 @@ fn capture_dispatch(a: &CaptureArgs) -> Dispatch {
         pipeline: a.pipeline.clone(),
         region: a.region,
         window_title: a.window.clone(),
+        window_id: a.window_id,
         monitor: a.monitor,
     }))
 }
@@ -391,7 +396,7 @@ fn record_dispatch(a: &RecordArgs) -> Dispatch {
         return Dispatch::Headless;
     }
     let action = if a.format == Some(VideoFormatArg::Gif) { Action::RecordGif } else { Action::RecordRegion };
-    Dispatch::Gui(Some(Request::Action { action, pipeline: None, region: None, window_title: None, monitor: None }))
+    Dispatch::Gui(Some(Request::Action { action, pipeline: None, region: None, window_title: None, window_id: None, monitor: None }))
 }
 
 // --- parsing with localised help ------------------------------------------------------------------------------------
