@@ -60,11 +60,12 @@ fn portable_root() -> Option<PathBuf> {
     // Resolved, so a symlink to the executable (a PATH entry) does not make the folder it sits in look portable.
     let exe = std::env::current_exe().and_then(std::fs::canonicalize).ok()?;
     let dir = exe.parent()?;
-    // A macOS app bundle is never portable: its data belongs in Application Support, not inside the signed bundle.
+    let dev = std::env::var_os("SNAPOLEON_DEV").is_some() && std::env::var_os("SNAPOLEON_DEV_SHARED_DATA").is_none();
+    // Bundles are signed. Never write into them or let demo content reach the normal profile.
     if dir.ends_with("Contents/MacOS") {
-        return None;
+        return dev.then(|| std::env::temp_dir().join("app.snapoleon.dev"));
     }
-    (dir.join("portable").exists() || dir.join("data").is_dir()).then(|| dir.to_path_buf())
+    (dev || dir.join("portable").exists() || dir.join("data").is_dir()).then(|| dir.to_path_buf())
 }
 
 pub fn is_portable() -> bool {

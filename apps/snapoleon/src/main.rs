@@ -36,9 +36,6 @@ use snap_shell::ShellConfig;
 use crate::app::{App, Startup};
 
 fn main() -> ExitCode {
-    // Portable dev data has to be in place before the first path lookup.
-    dev::prepare();
-    snap_platform::dpi::init();
     snap_platform::console::attach();
 
     // The language comes from the settings and decides the help text, so they are read before the arguments.

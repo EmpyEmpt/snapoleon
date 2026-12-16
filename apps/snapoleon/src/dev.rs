@@ -2,8 +2,7 @@
 //!
 //! `SNAPOLEON_DEV=<view>` opens one view at startup with realistic demo data and skips everything
 //! global (tray, hotkeys, IPC, autostart, URL scheme), so several dev instances can run side by
-//! side and next to the installed app. Data lives in a `data` folder next to the executable
-//! (portable mode) unless `SNAPOLEON_DEV_SHARED_DATA` is set.
+//! side and next to the installed app. The harness uses private data (see snap_core::paths) unless `SNAPOLEON_DEV_SHARED_DATA` is set.
 //!
 //! - `SNAPOLEON_DEV_PAGE=<page>`: settings page (`general`, `hotkeys`, ...)
 //! - `SNAPOLEON_DEV_MODE=<mode>`: overlay mode (`region`, `window`, `ocr`, `color`, ...)
@@ -89,16 +88,6 @@ impl Dev {
             lang: var("SNAPOLEON_DEV_LANG"),
             target: None,
         })
-    }
-}
-
-/// Switch to portable mode (a `data` folder next to the executable) before anything reads a path.
-pub fn prepare() {
-    if std::env::var_os("SNAPOLEON_DEV").is_none() || std::env::var_os("SNAPOLEON_DEV_SHARED_DATA").is_some() {
-        return;
-    }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|p| p.join("data"))) {
-        let _ = std::fs::create_dir_all(dir);
     }
 }
 
@@ -206,18 +195,17 @@ impl App {
     pub(crate) fn dev_shot(&mut self, sh: &mut Shell<AppEvent>) {
         let Some((path, target)) = self.dev.as_ref().and_then(|d| Some((d.shot.clone()?, d.target?))) else { return };
         let proxy = sh.proxy();
-        if !sh.exists(target) {
-            eprintln!("dev shot: the window is gone");
+        let Some(native) = sh.native_id(target) else {
+            eprintln!("{}", snap_core::t("capture.error.no_window_id"));
             proxy.send(AppEvent::Command(Command::Quit));
             return;
-        }
+        };
         // HUDs hide themselves from captures; the harness needs to see them.
         let _ = sh.set_exclude_from_capture(target, false);
-        let (native, rect) = (sh.native_id(target), sh.outer_rect(target));
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(250));
-            match take_shot(native, rect, &path) {
-                Ok(how) => println!("dev shot: {} ({how})", path.display()),
+            match take_shot(native, &path) {
+                Ok(()) => println!("dev shot: {}", path.display()),
                 Err(e) => eprintln!("dev shot failed: {e}"),
             }
             proxy.send(AppEvent::Command(Command::Quit));
@@ -225,21 +213,14 @@ impl App {
     }
 }
 
-/// Capture the window by its native id; fall back to cropping the screen at its outer rect.
-fn take_shot(native: Option<u64>, rect: Option<Rect>, path: &Path) -> snap_core::Result<&'static str> {
-    let options = CaptureOptions::default();
-    let by_window =
-        native.and_then(|id| snap_capture::capture_window(id, &options).map_err(|e| tracing::warn!("window capture: {e}")).ok());
-    let (capture, how) = match (by_window, rect) {
-        (Some(capture), _) => (capture, "window capture"),
-        (None, Some(rect)) => (snap_capture::capture_rect(rect, &options)?, "screen crop"),
-        (None, None) => return Err(snap_core::Error::NotFound("window".into())),
-    };
+/// Never put another application's pixels in a dev screenshot when the target disappears.
+fn take_shot(native: u64, path: &Path) -> snap_core::Result<()> {
+    let capture = snap_capture::capture_window(native, &CaptureOptions::default())?;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
     snap_image::encode::save(&capture.image, path, ImageFormat::Png, 90, false, Some(capture.scale_factor))?;
-    Ok(how)
+    Ok(())
 }
 
 fn overlay_mode(name: Option<&str>) -> OverlayMode {
