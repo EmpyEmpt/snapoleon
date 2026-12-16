@@ -68,14 +68,14 @@ jobs:
             exit 1
           fi
           echo "V=$v" >> "$GITHUB_ENV"
-          sed -i "s/^version = \".*\"/version = \"$v\"/" packaging/Packager.toml
+          sed -i "s/^version = \".*\"/version = \"$v\"/" packaging/windows/Packager.toml
       - name: Build
         run: cargo build --release --locked -p snapoleon --target ${{ matrix.target }}
-      - name: Stage binary where cargo-packager expects it
+      - name: Stage binaries where cargo-packager expects it
         shell: bash
         run: |
           mkdir -p target/release
-          cp "target/${{ matrix.target }}/release/snapoleon.exe" target/release/snapoleon.exe
+          cp "target/${{ matrix.target }}/release/"{snapoleon,snapoleon-gui}.exe target/release/
 
       - name: Sign snapoleon.exe (Azure Trusted Signing)
         if: env.AZURE_CLIENT_ID != '' && env.AZURE_TS_ACCOUNT != ''
@@ -99,7 +99,7 @@ jobs:
       # WiX 3's candle cannot target arm64, so ARM64 ships the setup.exe and the portable zip only.
       - name: Package (NSIS + MSI)
         shell: bash
-        run: cargo packager --config packaging/Packager.toml --release --formats ${{ matrix.arch == 'x64' && 'nsis,wix' || 'nsis' }}
+        run: cargo packager --config packaging/windows/Packager.toml --release --formats ${{ matrix.arch == 'x64' && 'nsis,wix' || 'nsis' }}
 
       - name: Collect artifacts
         shell: bash
@@ -135,7 +135,7 @@ jobs:
 
   macos:
     name: macos-universal
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       # The same floor as LSMinimumSystemVersion (packaging/macos/Info.plist, packaging/Packager.toml).
       MACOSX_DEPLOYMENT_TARGET: "14.0"

@@ -1,9 +1,8 @@
 ; Snapoleon patches against cargo-packager 0.11.8 src/package/nsis/installer.nsi (search for "Snapoleon"/"Programs"):
 ;  - install to %LOCALAPPDATA%\Programs\Snapoleon (was %LOCALAPPDATA%\Snapoleon, which is also the app data dir)
-;  - the snapoleon:// protocol description used an undefined ${BUNDLEID}; now ${IDENTIFIER}
-;  - uninstall: .snap association loop iterated a non-existent field, so the association was never removed
-;  - uninstall: protocol key removal used a compile-time !if and never ran; now a runtime ${If}
-;  - uninstall: also removes the autostart Run value, StartupApproved value and HKCU\Software\Snapoleon
+;  - use the GUI launcher for shortcuts and the same shell commands as snap-platform's scheme registration
+;  - manage user PATH via snapoleon.exe, including silent installs and uninstall
+;  - on uninstall remove our registrations and restore any previous .snap handler
 
 ; Set the compression algorithm.
 !if "{{compression}}" == ""
@@ -20,7 +19,6 @@ Unicode true
 !include WordFunc.nsh
 !include "FileAssociation.nsh"
 !include "StrFunc.nsh"
-!include "StrFunc.nsh"
 ${StrCase}
 ${StrLoc}
 
@@ -36,6 +34,8 @@ ${StrLoc}
 !define HEADERIMAGE "{{header_image}}"
 !define MAINBINARYNAME "{{main_binary_name}}"
 !define MAINBINARYSRCPATH "{{main_binary_path}}"
+!define CLI "snapoleon.exe"
+!define PROJECTID "Snapoleon.Project"
 !define IDENTIFIER "{{identifier}}"
 !define COPYRIGHT "{{copyright}}"
 !define OUTFILE "{{out_file}}"
@@ -193,6 +193,9 @@ Function PageReinstall
     StrCpy $R5 "2"
   ; Upgrading
   ${ElseIf} $R0 == 1
+    ; Update per-user installations in place. Old uninstallers kill all snapoleon.exe processes
+    ; by name, including unrelated MCP sessions, and discard the user's login preference.
+    ${IfThen} $R7 != "wix" ${|} Abort ${|}
     StrCpy $R1 "$(olderOrUnknownVersionInstalled)"
     StrCpy $R2 "$(uninstallBeforeInstalling)"
     StrCpy $R3 "$(dontUninstall)"
@@ -285,6 +288,7 @@ Function PageLeaveReinstall
 
     ${If} $0 <> 0
     ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${OrIf} ${FileExists} "$INSTDIR\${CLI}"
       ${If} $0 = 1 ; User aborted uninstaller?
         StrCmp $R5 "2" 0 +2 ; Is the existing install the same version?
           Quit ; ...yes, already installed, we are done
@@ -297,16 +301,26 @@ Function PageLeaveReinstall
       ${IfThen} $0 == '"' ${|} StrCpy $R1 $R1 -1 1 ${|} ; Strip quotes from UninstallString
       Delete $R1
       RMDir $INSTDIR
+      ${IfThen} $R5 == "2" ${|} Quit ${|}
     ${EndIf}
   reinst_done:
 FunctionEnd
 
-; 5. Choose install directoy page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+; 5. Keep the existing location on upgrades and repairs. A second folder would orphan
+; the first installation and its PATH entry under the same per-user uninstall key.
+Function ChooseDirectory
+  Call SkipIfPassive
+  ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+  ${IfThen} $4 != "" ${|} Abort ${|}
+FunctionEnd
+!define MUI_PAGE_CUSTOMFUNCTION_PRE ChooseDirectory
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 6. Start menu shortcut page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_STARTMENUPAGE_REGISTRY_ROOT "HKCU"
+!define MUI_STARTMENUPAGE_REGISTRY_KEY "${MANUPRODUCTKEY}"
+!define MUI_STARTMENUPAGE_REGISTRY_VALUENAME "Start Menu Folder"
 Var AppStartMenuFolder
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
@@ -415,6 +429,14 @@ Function .onInit
     !endif
 
     Call RestorePreviousInstallLocation
+  ${Else}
+    ; An explicit /D may select a folder on first install only.
+    ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+    ${If} $4 != ""
+    ${AndIf} $4 != $INSTDIR
+      SetErrorLevel 1
+      Abort "$(alreadyInstalled) $4"
+    ${EndIf}
   ${EndIf}
 
 
@@ -447,35 +469,32 @@ SectionEnd
 {{unescape_newlines preinstall_section}}
 {{/if}}
 
+; A running app, CLI command or agent holds this file open. Check only this installation,
+; never terminate another user's work by process name. Append mode opens without truncating.
 !macro CheckIfAppIsRunning
-  nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
-  Pop $R0
-  ${If} $R0 = 0
-      IfSilent kill 0
-      ${IfThen} $PassiveMode != 1 ${|} MessageBox MB_OKCANCEL "$(appRunningOkKill)" IDOK kill IDCANCEL cancel ${|}
-      kill:
-        nsis_tauri_utils::KillProcess "${MAINBINARYNAME}.exe"
-        Pop $R0
-        Sleep 500
-        ${If} $R0 = 0
-          Goto app_check_done
-        ${Else}
-          IfSilent silent ui
-          silent:
-            System::Call 'kernel32::AttachConsole(i -1)i.r0'
-            ${If} $0 != 0
-              System::Call 'kernel32::GetStdHandle(i -11)i.r0'
-              System::call 'kernel32::SetConsoleTextAttribute(i r0, i 0x0004)' ; set red color
-              FileWrite $0 "$(appRunning)$\n"
-            ${EndIf}
-            Abort
-          ui:
-            Abort "$(failedToKillApp)"
+  check_app:
+    ${If} ${FileExists} "$INSTDIR\${CLI}"
+      ClearErrors
+      FileOpen $R0 "$INSTDIR\${CLI}" a
+      ${If} ${Errors}
+        ${If} $PassiveMode != 1
+          MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appRunning)" /SD IDCANCEL IDRETRY check_app
         ${EndIf}
-      cancel:
+        SetErrorLevel 1
         Abort "$(appRunning)"
+      ${EndIf}
+      FileClose $R0
+    ${EndIf}
+!macroend
+
+; Never pass Path through NSIS strings: they can silently truncate a long user PATH.
+!macro UpdateUserPath OPTIONS
+  nsExec::ExecToLog '"$INSTDIR\${CLI}" install-cli ${OPTIONS}'
+  Pop $R0
+  ${If} $R0 != 0
+    SetErrorLevel 1
+    Abort
   ${EndIf}
-  app_check_done:
 !macroend
 
 Section Install
@@ -501,20 +520,39 @@ Section Install
     File /a "/oname={{this}}" "{{@key}}"
   {{/each}}
 
-  ; Create file associations
+  ; Preserve the previous default across in-place upgrades and repairs.
   {{#each file_associations as |association| ~}}
     {{#each association.extensions as |ext| ~}}
-       !insertmacro APP_ASSOCIATE "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$INSTDIR\${MAINBINARYNAME}.exe,0" "Open with ${PRODUCTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
+      ReadRegStr $R0 SHCTX "Software\Classes\.{{ext}}" ""
+      ; The 0.2.1 installer and the app used different ProgIDs for the same project.
+      ReadRegStr $R1 SHCTX "Software\Classes\Snapoleon project\shell\open\command" ""
+      ${If} $R1 == "$INSTDIR\${CLI} $\"%1$\""
+        ${If} $R0 == "Snapoleon project"
+        ${OrIf} $R0 == "${PROJECTID}"
+          ReadRegStr $R0 SHCTX "Software\Classes\.{{ext}}" "Snapoleon project_backup"
+          ${IfThen} $R0 == "Snapoleon project" ${|} StrCpy $R0 "" ${|}
+        ${EndIf}
+        DeleteRegValue SHCTX "Software\Classes\.{{ext}}" "Snapoleon project_backup"
+        DeleteRegKey SHCTX "Software\Classes\Snapoleon project"
+      ${EndIf}
+      ${If} $R0 != "${PROJECTID}"
+        WriteRegStr SHCTX "${MANUPRODUCTKEY}" "Previous.{{ext}}" $R0
+      ${EndIf}
+      WriteRegStr SHCTX "Software\Classes\.{{ext}}" "" "${PROJECTID}"
+      WriteRegStr SHCTX "Software\Classes\${PROJECTID}" "" "{{association-description association.description ext}}"
+      WriteRegStr SHCTX "Software\Classes\${PROJECTID}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+      WriteRegStr SHCTX "Software\Classes\${PROJECTID}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" edit $\"%1$\""
     {{/each}}
   {{/each}}
 
   ; Register deep links
   {{#each deep_link_protocols as |protocol| ~}}
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}" "URL Protocol" ""
-    WriteRegStr SHCTX "Software\Classes\\{{protocol}}" "" "URL:${IDENTIFIER} protocol"
+    WriteRegStr SHCTX "Software\Classes\\{{protocol}}" "" "URL:${PRODUCTNAME}"
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
-    WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+    WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" url $\"%1$\""
   {{/each}}
+  !insertmacro UPDATEFILEASSOC
 
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -539,22 +577,33 @@ Section Install
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "EstimatedSize" "${ESTIMATEDSIZE}"
 
-  ; Create start menu shortcut (GUI)
+  !insertmacro UpdateUserPath ""
+
+  ; Keep the previous login preference and avoid launching a console at sign-in after upgrade.
+  ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+  ${If} $R0 == "$\"$INSTDIR\${CLI}$\" --background"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --background"
+  ${EndIf}
+
+  ; Repair an existing desktop shortcut even when an upgrade skips creating new ones.
+  ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+    Call CreateDesktopShortcut
+  ${EndIf}
+  IfSilent check_ns_flag 0
+  ${IfThen} $PassiveMode == 1 ${|} Goto check_ns_flag ${|}
   !insertmacro MUI_STARTMENU_WRITE_BEGIN Application
     Call CreateStartMenuShortcut
   !insertmacro MUI_STARTMENU_WRITE_END
-
-  ; Create shortcuts for silent and passive installers, which
-  ; can be disabled by passing `/NS` flag
-  ; GUI installer has buttons for users to control creating them
-  IfSilent check_ns_flag 0
-  ${IfThen} $PassiveMode == 1 ${|} Goto check_ns_flag ${|}
   Goto shortcuts_done
   check_ns_flag:
+    !insertmacro MUI_STARTMENU_GETFOLDER Application $AppStartMenuFolder
     ${GetOptions} $CMDLINE "/NS" $R0
-    IfErrors 0 shortcuts_done
+    ${If} ${Errors}
       Call CreateDesktopShortcut
       Call CreateStartMenuShortcut
+    ${ElseIf} ${FileExists} "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
+      Call CreateStartMenuShortcut
+    ${EndIf}
   shortcuts_done:
 
   ; Auto close this page for passive mode
@@ -576,6 +625,9 @@ FunctionEnd
 
 Function un.onInit
   !insertmacro SetContext
+  ${GetOptions} $CMDLINE "/P" $PassiveMode
+  IfErrors +2 0
+    StrCpy $PassiveMode 1
 
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_UNINIT
@@ -586,6 +638,12 @@ FunctionEnd
 
 Section Uninstall
   !insertmacro CheckIfAppIsRunning
+
+  ClearErrors
+  ReadRegDWORD $R0 HKCU "Software\${MANUFACTURER}\Path" "$INSTDIR"
+  ${IfNot} ${Errors}
+    !insertmacro UpdateUserPath "--remove"
+  ${EndIf}
 
   ; Delete the app directory and its content from disk
   ; Copy main executable
@@ -604,11 +662,19 @@ Section Uninstall
   ; Delete app associations
   {{#each file_associations as |association| ~}}
     {{#each association.extensions as |ext| ~}}
-      !insertmacro APP_UNASSOCIATE "{{ext}}" "{{or association.name ext}}"
-      ; APP_UNASSOCIATE only restores the previous default; drop the now-empty .ext key
-      ReadRegStr $R0 SHCTX "Software\Classes\.{{ext}}" ""
-      ${If} $R0 == ""
-        DeleteRegKey SHCTX "Software\Classes\.{{ext}}"
+      ReadRegStr $R1 SHCTX "Software\Classes\${PROJECTID}\shell\open\command" ""
+      ${If} $R1 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" edit $\"%1$\""
+        DeleteRegKey SHCTX "Software\Classes\${PROJECTID}"
+        ReadRegStr $R0 SHCTX "Software\Classes\.{{ext}}" ""
+        ${If} $R0 == "${PROJECTID}"
+          ReadRegStr $R0 SHCTX "${MANUPRODUCTKEY}" "Previous.{{ext}}"
+          ${If} $R0 == ""
+            DeleteRegValue SHCTX "Software\Classes\.{{ext}}" ""
+            DeleteRegKey /ifempty SHCTX "Software\Classes\.{{ext}}"
+          ${Else}
+            WriteRegStr SHCTX "Software\Classes\.{{ext}}" "" $R0
+          ${EndIf}
+        ${EndIf}
       ${EndIf}
     {{/each}}
   {{/each}}
@@ -616,10 +682,11 @@ Section Uninstall
   ; Delete deep links
   {{#each deep_link_protocols as |protocol| ~}}
     ReadRegStr $R7 SHCTX "Software\Classes\\{{protocol}}\shell\open\command" ""
-    ${If} $R7 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+    ${If} $R7 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" url $\"%1$\""
       DeleteRegKey SHCTX "Software\Classes\\{{protocol}}"
     ${EndIf}
   {{/each}}
+  !insertmacro UPDATEFILEASSOC
 
   ; Delete uninstaller
   Delete "$INSTDIR\uninstall.exe"
@@ -649,9 +716,14 @@ Section Uninstall
   DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
 
   ; Snapoleon's own per-user registrations (autostart toggle, install-dir bookkeeping)
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${PRODUCTNAME}"
+  ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+  ${If} $R0 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --background"
+  ${OrIf} $R0 == "$\"$INSTDIR\${CLI}$\" --background"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${PRODUCTNAME}"
+  ${EndIf}
   DeleteRegKey HKCU "${MANUPRODUCTKEY}"
+  DeleteRegKey /ifempty HKCU "Software\${MANUFACTURER}\Path"
   DeleteRegKey /ifempty HKCU "Software\${MANUFACTURER}"
 
   ; Delete app data

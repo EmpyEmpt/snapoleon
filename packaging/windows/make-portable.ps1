@@ -1,5 +1,5 @@
 <#
- Builds the portable zip: snapoleon.exe plus an empty `portable` marker file.
+ Builds the portable zip: the desktop launcher, CLI and an empty `portable` marker file.
  snap_core::paths detects the marker next to the executable and keeps config, data,
  history and captures in .\data instead of %APPDATA% / %LOCALAPPDATA%.
 
@@ -18,13 +18,14 @@ Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 $dir = Join-Path $stage "Snapoleon"
 New-Item -ItemType Directory -Force $dir | Out-Null
 Copy-Item $Exe (Join-Path $dir "snapoleon.exe")
+Copy-Item (Join-Path (Split-Path $Exe) "snapoleon-gui.exe") $dir
 New-Item -ItemType File (Join-Path $dir "portable") | Out-Null
 Copy-Item (Join-Path $PSScriptRoot "..\..\LICENSE-MIT") $dir
 Copy-Item (Join-Path $PSScriptRoot "..\..\LICENSE-APACHE") $dir
 $readme = @(
   "Snapoleon portable",
-  "Run snapoleon.exe. Settings, history and captures are stored in the 'data' folder next to it.",
-  "Delete the 'portable' file to switch to a normal per-user profile."
+  "Open snapoleon-gui.exe for the desktop app. Use snapoleon.exe in a terminal. Settings, history and captures are stored in the 'data' folder next to it.",
+  "Move the 'portable' file and the 'data' folder elsewhere to switch to a normal per-user profile."
 )
 Set-Content (Join-Path $dir "README-portable.txt") $readme
 New-Item -ItemType Directory -Force $Out | Out-Null

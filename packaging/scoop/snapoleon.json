@@ -18,7 +18,7 @@
     "bin": "snapoleon.exe",
     "shortcuts": [
         [
-            "snapoleon.exe",
+            "snapoleon-gui.exe",
             "Snapoleon"
         ]
     ],

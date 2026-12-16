@@ -101,7 +101,7 @@ jobs:
             os: windows-11-arm
             target: aarch64-pc-windows-msvc
           - name: macos-universal
-            os: macos-14
+            os: macos-15
             target: universal
           - name: linux-x64
             os: ubuntu-24.04

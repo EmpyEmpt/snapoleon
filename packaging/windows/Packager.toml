@@ -1,0 +1,42 @@
+# Both packages start snapoleon-gui.exe from desktop shortcuts and use snapoleon.exe for terminal commands.
+name = "snapoleon"
+product-name = "Snapoleon"
+identifier = "app.snapoleon"
+version = "0.3.0"
+description = "Screenshots, screen recording, OCR and sharing in one small Rust app"
+homepage = "https://github.com/EmpyEmpt/snapoleon"
+authors = ["The Snapoleon contributors"]
+publisher = "Snapoleon"
+copyright = "Copyright (c) The Snapoleon contributors"
+out-dir = "../../target/packager"
+binaries-dir = "../../target/release"
+binaries = [{ path = "snapoleon-gui", main = true }, { path = "snapoleon" }]
+icons = ["snapoleon.ico"]
+formats = ["nsis", "wix"]
+
+[[file-associations]]
+extensions = ["snap"]
+description = "Snapoleon project"
+name = "Snapoleon.Project"
+
+[[deep-link-protocols]]
+schemes = ["snapoleon"]
+
+[nsis]
+# Per-user install under %LOCALAPPDATA%, no UAC prompt.
+installer-mode = "currentUser"
+languages = ["English", "Russian"]
+customLanguageFiles = { Russian = "Russian.nsh" }
+display-language-selector = false
+installer-icon = "snapoleon.ico"
+# Solid LZMA is the strongest compression NSIS offers (smaller than zlib/bzip2 on the 28 MB exe).
+compression = "lzma"
+# Patched copy of cargo-packager 0.11.8's installer.nsi (see the header of that file for the changes).
+template = "installer.nsi"
+# Authenticode signing is done by the release workflow (Azure Trusted Signing) after packaging.
+
+[wix]
+# Per-machine MSI for IT deployment (needs elevation): msiexec /i Snapoleon.msi /qn. Installs to Program Files.
+# Keep the MSI upgrade identity stable across the change of desktop entry point.
+template = "installer.wxs"
+languages = ["en-US"]

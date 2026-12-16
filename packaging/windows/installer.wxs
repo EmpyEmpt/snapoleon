@@ -1,0 +1,63 @@
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <!-- The original upgrade family is UUIDv5(DNS, "snapoleon.app.x64"). cargo-packager
+       derives it from the main binary name, which now names the GUI launcher. -->
+  <Product Id="*" Name="{{product_name}}" Manufacturer="{{manufacturer}}" Version="{{version}}"
+           UpgradeCode="8B35BE77-B2FC-573C-9E3D-FA8933BF58DE" Language="1033">
+    <Package InstallerVersion="450" Compressed="yes" InstallScope="perMachine"/>
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="!(loc.DowngradeErrorMessage)"/>
+    <Media Id="1" Cabinet="app.cab" EmbedCab="yes"/>
+    <Icon Id="ProductIcon.exe" SourceFile="{{icon_path}}"/>
+    <Property Id="ARPPRODUCTICON" Value="ProductIcon.exe"/>
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="!(loc.LaunchApp)"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
+    <Property Id="WixShellExecTarget" Value="[#Launcher]"/>
+    <CustomAction Id="LaunchApplication" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes"/>
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed</Publish>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="2">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2">1</Publish>
+    </UI>
+    <UIRef Id="WixUI_InstallDir"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="DesktopFolder"/>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="AppMenu" Name="{{product_name}}"/>
+      </Directory>
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="{{product_name}}">
+          <Component Id="Desktop" Guid="*" Win64="yes">
+            <File Id="Launcher" Source="{{app_exe_source}}" KeyPath="yes">
+              <Shortcut Id="Start" Directory="AppMenu" Name="{{product_name}}" WorkingDirectory="INSTALLDIR" Advertise="yes" Icon="ProductIcon.exe">
+                <ShortcutProperty Key="System.AppUserModel.ID" Value="{{identifier}}"/>
+              </Shortcut>
+              <Shortcut Id="DesktopLink" Directory="DesktopFolder" Name="{{product_name}}" WorkingDirectory="INSTALLDIR" Advertise="yes" Icon="ProductIcon.exe"/>
+            </File>
+            <RemoveFolder Id="RemoveMenu" Directory="AppMenu" On="uninstall"/>
+            <RegistryKey Root="HKLM" Key="Software\Classes\snapoleon">
+              <RegistryValue Type="string" Value="URL:Snapoleon"/>
+              <RegistryValue Type="string" Name="URL Protocol" Value=""/>
+              <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#Launcher]&quot;,0"/>
+              <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#Launcher]&quot; url &quot;%1&quot;"/>
+            </RegistryKey>
+            <ProgId Id="Snapoleon.Project" Description="Snapoleon project" Advertise="yes">
+              <Extension Id="snap" Advertise="yes">
+                <Verb Id="open" Argument="edit &quot;%1&quot;"/>
+              </Extension>
+            </ProgId>
+          </Component>
+          {{#each binaries}}
+          <Component Id="CommandLine" Guid="*" Win64="yes">
+            <File Id="Cli" Source="{{path}}" KeyPath="yes"/>
+            <Environment Id="CommandPath" Name="PATH" Value="[INSTALLDIR]" Action="set" Part="last" Permanent="no" System="yes"/>
+          </Component>
+          {{/each}}
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Application" Title="{{product_name}}" Level="1" Absent="disallow">
+      <ComponentRef Id="Desktop"/>
+      <ComponentRef Id="CommandLine"/>
+    </Feature>
+  </Product>
+</Wix>
