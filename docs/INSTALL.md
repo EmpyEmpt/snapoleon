@@ -12,34 +12,39 @@ Get-FileHash .\Snapoleon-*-setup.exe              # Windows PowerShell, compare 
 
 ## Windows
 
-Requires Windows 10 1809 or newer. x64 and arm64 builds are provided.
+Requires Windows 10 version 1809 or newer. Window-only screenshots require version 1903 or later. x64 and arm64 builds are provided.
 
 | Package | Scope | Notes |
 |---|---|---|
-| `Snapoleon-<ver>-windows-<arch>-setup.exe` | per-user | NSIS installer. No administrator rights, no UAC prompt. Installs to `%LOCALAPPDATA%\Programs\Snapoleon` and registers the `snapoleon://` scheme, the `.snap` association and the Start menu shortcut under your user account (HKCU). The uninstaller removes all of that, including the autostart entry, and leaves your settings and captures alone. |
-| `Snapoleon-<ver>-windows-x64.msi` | per-machine | WiX installer for IT deployment (x64 only: WiX 3 cannot build arm64) (`ALLUSERS=1`). Installs to Program Files and registers the URL scheme and file association machine-wide, so it needs an elevated session; `msiexec /qn` from a non-elevated shell fails with error 1603. There is no per-user MSI: cargo-packager's WiX template is per-machine only. Use the setup.exe when you do not have administrator rights. |
+| `Snapoleon-<ver>-windows-<arch>-setup.exe` | per-user | NSIS installer. No administrator rights, no UAC prompt. Installs to `%LOCALAPPDATA%\Programs\Snapoleon` and adds that folder to the user PATH. Registers the `snapoleon://` scheme, the `.snap` association and the Start menu shortcut under your user account (HKCU). The uninstaller removes all of that, including the autostart entry, and leaves your settings and captures alone. |
+| `Snapoleon-<ver>-windows-x64.msi` | per-machine | WiX installer for IT deployment (x64 only: WiX 3 cannot build arm64) (`ALLUSERS=1`). Installs to Program Files, updates the system PATH and registers the URL scheme and file association machine-wide, so it needs an elevated session; `msiexec /qn` from a non-elevated shell fails with error 1603. The MSI is per-machine only. Use the setup.exe when you do not have administrator rights. |
 | `Snapoleon-<ver>-windows-<arch>-portable.zip` | none | Unzip anywhere. Contains a `portable` marker file. |
 
 Package managers: not listed yet. Manifests for winget, Scoop and Chocolatey are in `packaging/` and are rendered
 for each release by `packaging/render-manifests.py`, but none have been submitted.
 
-Silent install:
+Close Snapoleon and stop any MCP server using this installation before updating. Setup leaves running processes alone
+and fails if the executable is locked. To install silently from PowerShell, wait for the installer to finish.
 
 ```powershell
-.\Snapoleon-0.2.1-windows-x64-setup.exe /S
-msiexec /i Snapoleon-0.2.1-windows-x64.msi /qn
+Start-Process .\Snapoleon-0.3.0-windows-x64-setup.exe -ArgumentList /S -Wait -PassThru
+# Or, from an elevated shell
+msiexec /i Snapoleon-0.3.0-windows-x64.msi /qn
 ```
+
+Restart open terminals and agent hosts. If the command is missing, use the installed
+`%LOCALAPPDATA%\Programs\Snapoleon\snapoleon.exe` first. See [Windows CLI setup](CLI.md#windows) for repair and diagnosis.
 
 Unsigned builds show a SmartScreen warning ("More info", then "Run anyway"). Signed releases use Azure Trusted
 Signing and do not.
 
 ### Portable mode
 
+Open `snapoleon-gui.exe` for the desktop app. Use `snapoleon.exe` for command-line and MCP clients.
 If a file named `portable` (or a folder named `data`) sits next to `snapoleon.exe`, Snapoleon keeps everything
 beside the executable: settings, history, cache and captures all live in `data\`. Move the folder to a USB stick
 and your configuration moves with it. Delete the `portable` file and the `data` folder to switch back to a normal
-profile.  Options that integrate with the OS, such as autostart and the `snapoleon://` URL scheme, still write to your
-user profile when you turn them on, and secrets still go to the OS keyring.
+profile. Portable mode leaves PATH, autostart and URL registration alone. Secrets still go to the OS keyring.
 
 ### Where data lives (non-portable)
 
@@ -188,12 +193,12 @@ access during the build.
 ## Building installers yourself
 
 ```sh
-cargo install cargo-packager --locked
+cargo install cargo-packager --locked --version 0.11.8
 cargo build --release -p snapoleon
-cargo packager --config packaging/Packager.toml --release --formats nsis,wix   # Windows
+cargo packager --config packaging/windows/Packager.toml --release --formats nsis,wix   # Windows
 cargo packager --config packaging/Packager.toml --release --formats app,dmg    # macOS
 cargo packager --config packaging/Packager.toml --release --formats deb,appimage  # Linux
-pwsh packaging/windows/make-portable.ps1 -Exe target/release/snapoleon.exe -Version 0.2.1   # portable zip
+pwsh packaging/windows/make-portable.ps1 -Exe target/release/snapoleon.exe -Version 0.3.0   # portable zip
 ```
 
 On a Mac, `packaging/macos/bundle.sh` builds a signed `Snapoleon.app` for your own use without cargo-packager; see

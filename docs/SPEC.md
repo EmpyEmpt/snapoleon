@@ -69,13 +69,14 @@ pub struct MonitorInfo { pub index: usize, pub id: u32, pub name: String, pub re
                          pub scale_factor: f32, pub is_primary: bool, pub hdr: bool, pub refresh_hz: f32 }
 pub struct WindowInfo { pub id: u64, pub pid: u32, pub title: String, pub app_name: String, pub app_id: Option<String>,
                         pub rect: Rect /* visible frame, no invisible resize borders (DWMWA_EXTENDED_FRAME_BOUNDS) */,
-                        pub z: u32 /* 0 = front-most */, pub minimized: bool }
+                        pub z: u32 /* 0 = front-most */, pub minimized: bool, pub mapping: Option<WindowMapping> }
 pub struct ElementInfo { pub rect: Rect, pub name: String, pub role: String, pub app_name: Option<String>, pub window_id: Option<u64> }
 pub struct CaptureOptions { pub include_cursor: bool, pub hdr: HdrMode, pub window_shadow: bool,
                             pub hide_desktop_icons: bool /* macOS: leave Finder's icons out of the capture */ }  // Default impl
 
 pub fn monitors() -> Result<Vec<MonitorInfo>>;
 pub fn windows() -> Result<Vec<WindowInfo>>;            // visible top-level, front→back, excludes our own pid & shell/desktop windows
+pub fn windows_with_transients() -> Result<Vec<WindowInfo>>; // agent list with Windows popups, ownership and DPI
 pub fn foreground_window() -> Option<WindowInfo>;
 pub fn cursor_position() -> Point;
 pub fn capture_monitor(index: usize, o: &CaptureOptions) -> Result<Capture>;
@@ -357,7 +358,6 @@ pub mod policy { pub fn load(); }                                 // reads HKLM/
 pub mod permissions { pub enum Perm { ScreenRecording, Accessibility, InputMonitoring, Microphone }
                       pub fn granted(p: Perm) -> bool; pub fn request(p: Perm); pub fn open_settings(p: Perm); }  // real on macOS, true elsewhere
 pub mod open { pub fn path(p: &Path) -> Result<()>; pub fn url(u: &str) -> Result<()>; pub fn reveal(p: &Path) -> Result<()>; }
-pub mod console { pub fn attach(); }                              // Windows GUI-subsystem binary used as CLI: AttachConsole(ATTACH_PARENT_PROCESS)
 pub mod sound { pub fn shutter(); }                               // tiny embedded click; non-blocking; silent fallback
 ```
 

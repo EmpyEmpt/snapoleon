@@ -12,8 +12,27 @@ A bare first argument is understood without a subcommand, which is how desktop e
 associations and drag-and-drop call the app: `snapoleon snapoleon://capture_region` is `snapoleon url ...`, and
 `snapoleon shot.png` (any existing path) is `snapoleon edit shot.png`.
 
-On Windows the binary uses the GUI subsystem and attaches to the parent console when started from a terminal, so
-output appears in `cmd` and PowerShell.
+## Windows
+
+If `snapoleon` is missing from PATH, check the installed copy first. A checkout's `target\release` can still
+contain a much older executable even after pulling the latest source.
+
+```powershell
+$snap = "$env:LOCALAPPDATA\Programs\Snapoleon\snapoleon.exe"
+& $snap --version
+& $snap doctor --json
+& $snap list windows --json
+```
+
+The per-user installer adds its folder to your user PATH. Restart the terminal or agent host to pick up the change.
+Use `& $snap install-cli` to repair the entry or `& $snap install-cli --remove` to undo it. These commands leave
+pre-existing PATH entries alone. Compare `doctor`'s `exe` and `on_path` if another copy runs first.
+The MSI installs under `$env:ProgramFiles\Snapoleon` and registers the machine PATH. Portable copies leave PATH alone.
+
+Use `snapoleon.exe` in PowerShell, cmd and MCP configurations. It is a console program, so PowerShell waits
+for it and sets `$LASTEXITCODE`. Desktop shortcuts use `snapoleon-gui.exe` to launch without a console.
+
+## Commands
 
 | Command | Purpose |
 |---|---|
@@ -28,7 +47,7 @@ output appears in `cmd` and PowerShell.
 | `snapoleon pipeline list` / `pipeline run <id> <image>` | List and run configured pipelines. |
 | `snapoleon list monitors` / `list windows` | Show the monitor indexes, window ids and rectangles the capture options take. |
 | `snapoleon doctor` (alias `permissions`) | Check the installation: version, paths, signature, the running app, privacy permissions. |
-| `snapoleon install-cli [--dir DIR]` | Put a `snapoleon` command on PATH that runs this installation (macOS and Linux). |
+| `snapoleon install-cli` | Register this installation on PATH. Windows offers `--remove`. macOS and Linux accept `--dir DIR`. |
 | `snapoleon mcp` | Run the MCP server on stdio. |
 | `snapoleon settings` | Open the Settings window. |
 | `snapoleon quit` | Quit the running app (does nothing when it is not running). |
@@ -36,7 +55,7 @@ output appears in `cmd` and PowerShell.
 
 ## Coordinates
 
-Every rectangle and position is in **physical pixels** of the virtual desktop, with the origin at the top-left of the
+Capture inputs and screen rectangles are in **physical pixels** of the virtual desktop, with the origin at the top-left of the
 primary monitor; monitors to its left or above have negative coordinates. `snapoleon list monitors` prints each
 monitor's rectangle and scale factor. On macOS, where other tools use points, divide by the monitor's scale factor
 (2 on a Retina display) to convert.
@@ -46,7 +65,34 @@ snapoleon list monitors                    # 0  Built-in Retina Display  0,0,302
 snapoleon list windows                     # 4182  Safari  Snapoleon - GitHub  0,74,3024,1890
 snapoleon capture --region 0,0,1200,800 --out part.png
 snapoleon capture --window Safari --out page.png    # title, then app name, case-insensitive
+snapoleon capture --window-id 4182 --out page.png --json
 ```
+
+Choose an ID from a fresh list when names overlap or a window has no title. A closed window returns an error.
+Run `list windows` or MCP `list_windows` again to choose a current ID. A successful window capture can include
+a shadow, so use `screen_rect` for the image origin and the `window` object for the visible frame.
+
+### Windows menus, dialogs and scaling
+
+Window capture uses Windows.Graphics.Capture (Windows 10 version 1903 or later). It captures the selected window
+even if another window covers it, provided the app continues to render. It never substitutes a desktop crop.
+Menus and owned dialogs can be separate windows. Choose their ID to capture them individually. To include
+everything visible over the parent, use a region capture. That includes any unrelated windows covering that region.
+
+`list windows --json`, MCP `list_windows` and a window capture's `window` share these fields when available.
+
+| Field | Meaning |
+|---|---|
+| `class_name`, `owner_id`, `parent_id`, `root_owner_id` | Win32 class and relationships. Group by root owner. A popup's parent can be its owner. Missing relationships are null. |
+| `physical_rect` | Visible frame in desktop pixels, with `x`, `y`, `w`, `h`. |
+| `monitor_origin`, `scale_factor` | Desktop pixel origin of the display containing most of the window, and physical pixels per device-independent pixel (DIP). |
+| `logical_rect` | Frame in DIPs relative to that monitor's origin. |
+| `window_dpi` | DPI as seen by the target application. A DPI-unaware process can report 96 on a scaled display. |
+
+For each axis, `desktop_px = monitor_origin + logical_coordinate × scale_factor`. At 125% scaling a 100-DIP
+offset is 125 physical pixels. For a window-local offset, start at `physical_rect` instead. MCP's top-level
+`scale` is the preview resize ratio. An input driver may require its own binding to the child window.
+Minimized rows expose restore geometry only. Restore the window and refresh the list before using its position.
 
 ## Output and exit codes
 
@@ -64,13 +110,16 @@ the text. These take `--json` for the full result:
 
 | Command | JSON |
 |---|---|
-| `capture ... --json` | `id`, `file`, `url`, `short_url`, `delete_url`, `text`, `codes`, `width`, `height`, `screen_rect` |
+| `capture ... --json` | `id`, `file`, `url`, `short_url`, `delete_url`, `text`, `codes`, `width`, `height`, `screen_rect`, `window` when available |
 | `ocr <image> --json` | `text`, `engine`, `lines` with words and boxes in image pixels |
 | `qr decode <image> --json` | `format`, `text` and the box of each code |
 | `history search --json` | the library entries |
 | `pipeline list --json` / `pipeline run ... --json` | the pipelines / the outcome, as for `capture` |
 | `list monitors --json` / `list windows --json` | the same objects as the MCP `list_monitors` / `list_windows` |
-| `doctor --json` | `version`, `os`, `exe`, `bundle`, `signature`, `host_app`, `on_path`, `paths`, `permissions`, `app` |
+| `doctor --json` | `version`, `os`, `os_version`, `arch`, `exe`, `portable`, `bundle`, `signature`, `host_app`, `on_path`, `paths`, `permissions`, `app` |
+
+Named capture pipelines run in the desktop app. The CLI rejects combining `--pipeline` with headless output
+options (`--json`, `--out`, `--format`, `--copy`) or `--cursor` and `--delay`.
 
 `--out -` writes the image to standard output (`capture`, `qr encode`), and `ocr -` / `qr decode -` read the image
 from standard input.
@@ -88,7 +137,7 @@ installs the same kind of script.
 process. A headless command run from Terminal, iTerm, an editor or an agent host (Claude, Codex) is therefore checked
 as that app, not as Snapoleon, and Snapoleon's own grant does not apply to it. Snapoleon handles this for you:
 
-- A headless capture (`capture --region|--window|--monitor|--all|--element`, and the MCP capture tools) that may not
+- A headless capture (`capture --region|--window|--window-id|--monitor|--all|--element`, and the MCP capture tools) that may not
   read the screen asks the running app to take the screenshot instead and reads it back from a temporary file. When
   the app is not running and the command runs from inside `Snapoleon.app` (directly or through the PATH script), it
   starts the app in the background first. Only the app then needs Screen Recording.
@@ -133,7 +182,7 @@ target. Everything after `?` is ignored, so a link cannot carry a region, window
 | `list_monitors` | none | `index`, `name`, `x`, `y`, `width`, `height`, `scale_factor`, `primary`, `hdr`, `refresh_hz` |
 | `list_windows` | none | front to back: `id`, `title`, `app`, `pid`, `x`, `y`, `width`, `height`, `z`, `minimized`; plus `screen_recording` and, when titles are hidden, a `hint` |
 | `capture_screen` | `monitor` (default: primary), `save_to` | the image and `capture_id`, `width`, `height`, `screen_rect`, `scale`, `app`, `window_title`, `file` |
-| `capture_window` | `title` (part of the title or app name) or `id`, `save_to` | as `capture_screen` |
+| `capture_window` | `title` (part of the title or app name) or `id`, `save_to` | as `capture_screen`, plus `window` when available, including [Windows ownership and DPI](#windows-menus-dialogs-and-scaling) |
 | `capture_region` | `x`, `y`, `w`, `h`, `save_to` | as `capture_screen` |
 | `ocr_image` | `path` or `capture_id`, `format`: `text`, `markdown_table`, `tsv`, `lines` | the text, or lines with boxes |
 | `decode_codes` | `path` or `capture_id` | `codes` with `format`, `text`, `rect` |
@@ -166,5 +215,11 @@ Claude Desktop and other clients (`claude_desktop_config.json`):
 }
 ```
 
-On Windows and Linux use `snapoleon` (it is on PATH after installation) or the full path of the executable. Settings,
-Advanced shows ready-to-copy CLI and MCP snippets for your installation.
+For Claude Code on Windows with the per-user installer, use the absolute path so the agent can start immediately.
+
+```powershell
+claude mcp add snapoleon -- "$env:LOCALAPPDATA\Programs\Snapoleon\snapoleon.exe" mcp
+```
+
+For JSON configurations use the actual path with escaped backslashes. Settings > Advanced shows ready-to-copy
+CLI and MCP snippets. On Linux use the full executable path or `snapoleon` if the host can find it on PATH.

@@ -13,7 +13,7 @@ change them deliberately.
 ```
 apps/snapoleon/
   build.rs            Windows icon, version info, manifest (assets/snapoleon.{ico,manifest})
-  src/main.rs         startup: dpi, console, logging, policy, settings, i18n, CLI dispatch, shell
+  src/main.rs         startup: dpi, logging, policy, settings, i18n, CLI dispatch, shell
   src/app.rs          App: window registry, shell callbacks, lifecycle, settings re-apply
   src/routing.rs      what the app does for every Command
   src/notices.rs      notices (toast or OS notification), progress pill, end of jobs
@@ -186,7 +186,7 @@ vocabulary; the "view must send back" column is what the receiving view owes the
   become `Command::StartCapture { action, pipeline }`.
 - **IPC** (`snapoleon capture ...`, `snapoleon://...`, `snapoleon quit`, a second launch) arrives as
   `snap_core::ipc::Request`; `ipc.rs` maps each variant. A request that already carries what the
-  overlay would ask (a region, a window title, a monitor) runs without UI; the CLI gets the file
+  overlay would ask (a region, a window title or ID, a monitor) runs without UI; the CLI gets the file
   path, link or text back when the job finishes.
   A `snapoleon://` URL becomes `Request::Link { action }`, which carries nothing but the action: it runs as
   the interactive form (overlay, picker), never with a target, pipeline or path from the URL.
@@ -302,7 +302,7 @@ SNAPOLEON_DEV=library SNAPOLEON_DEV_SHOT=$TEMP/library.png cargo run -p snapoleo
 | `SNAPOLEON_DEV_VIDEO` | video file for the `video` view (default: a generated slideshow) |
 | `SNAPOLEON_DEV_THEME` | `light` or `dark` |
 | `SNAPOLEON_DEV_LANG` | `en` or `ru` |
-| `SNAPOLEON_DEV_SHOT=<path.png>` | after `SNAPOLEON_DEV_SHOT_DELAY_MS` (default 1500) screenshot the view's first window via `snap_capture::capture_window` on its native id (falls back to cropping the screen at its outer rect), print the path, quit. Windows that hide themselves from captures (recorder and scroll HUDs) are un-hidden for the shot. On macOS this runs with the terminal's Screen Recording permission and goes through the capture code under test; screenshot the window with peekaboo instead (below). |
+| `SNAPOLEON_DEV_SHOT=<path.png>` | after `SNAPOLEON_DEV_SHOT_DELAY_MS` (default 1500) screenshot the view's first window via `snap_capture::capture_window` on its native id (fails if the window is unavailable), print the path, quit. Windows that hide themselves from captures (recorder and scroll HUDs) are un-hidden for the shot. On macOS this runs with the terminal's Screen Recording permission and goes through the capture code under test; screenshot the window with peekaboo instead (below). |
 | `SNAPOLEON_DEV_DEMO` | `1`: demo content where a view would otherwise wait for real input: the steps HUD records a simulated session, the scroll view "scrolls" the screen below its area, the colors tool starts with sample picks. `guide`: the steps view opens the guide editor on a finished demo guide. |
 | `SNAPOLEON_DEV_EDITOR_*` | editor state for screenshots (`views/editor/demo.rs`): `_DEMO=1` sample shapes, `_TOOL=<id>` active tool, `_SELECT=last\|all`, `_TAB=beautify\|text\|export`, `_PANEL=0` hides the side panel, `_BEAUTIFY=1`, `_EDIT_TEXT=1`, `_RUN=ocr\|redact`, `_OPEN=<file.snap>`, `_PII=1` a page with personal data instead of the screenshot. |
 | `SNAPOLEON_DEV_SCREEN=<image>` | use this picture instead of a live screenshot of the primary monitor as the demo source (editor, pin, combine, diff, library thumbnails), for screenshots that must not show the real screen. |
@@ -314,7 +314,7 @@ monitor taken at startup; `library` seeds an empty history with 14 entries (file
 OCR text, tags, favorites, links) the first time; `text` shows a mixed English and Russian
 sample; `settings` opens the requested page; `video` generates a slideshow MP4 when possible.
 
-Dev runs use **portable data** (`<exe dir>/data`, which sits in your private `CARGO_TARGET_DIR`), so
+Dev runs use **portable data** (`<exe dir>/data` for a source build, `$TMPDIR/app.snapoleon.dev/data` for a signed macOS bundle), so
 they never touch the installed app's settings or history. The log is in `data/logs/snapoleon.log`.
 Read your screenshots (the Read tool shows PNGs) and fix what looks off before you report.
 
@@ -374,7 +374,7 @@ draws: keep them meaningful.
 
 ## Startup, for reference
 
-`main`: `dev::prepare` (dev data dir) -> `dpi::init` -> `console::attach` -> settings (they decide the language
+`main`: `dpi::init` -> settings (they decide the language
 of the help) -> `cli::parse` (localised help; a bare `snapoleon://` URL or an existing path as the first argument
 means `url` / `edit`, which is how desktop entries and file associations call the app) -> logging (headless
 commands: warnings on stderr only, never stdout, so `snapoleon mcp` stays clean; the app: stderr plus the log file)
@@ -387,6 +387,10 @@ notices), create the tray, sync autostart, set the toast icon, purge history by 
 thread, make sure the URL scheme points at this executable, and on first run open onboarding; a plain non-background launch
 opens the Library; `--background` (autostart) stays in the tray. Portable installs never register
 autostart or the URL scheme.
+
+On Windows, `snapoleon.exe` is a console program so PowerShell waits for its exit code. The GUI launcher
+(`snapoleon-gui.exe`) starts it detached. A GUI command from a console starts a detached instance when needed,
+forwards any request over IPC, and returns as soon as the command finishes.
 
 On macOS a second launch (Finder, Spotlight, the Dock icon), a `snapoleon://` link and a document opened with
 the app never start a second process: they reach the running app as Apple Events, which `snap-shell` turns into

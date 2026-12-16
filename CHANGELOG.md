@@ -2,6 +2,26 @@
 
 All notable changes to Snapoleon. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.3.0] - 2026-12-16
+
+### Windows
+
+- Setup puts Snapoleon on PATH. Restart terminals and agent hosts after updating. `snapoleon install-cli`
+  repairs the user entry. `doctor` reports the OS build and warns if an older copy runs first.
+- PowerShell waits for `snapoleon.exe` and receives its output and exit code. Desktop shortcuts start
+  `snapoleon-gui.exe`, which opens the app without a console.
+- Window capture now waits for the compositor, checks frame bounds and refuses fully transparent images.
+  A failed window grab never returns a crop of the desktop. Window-only screenshots require Windows 10 1903 or later.
+- Window lists include transient menus and owned dialogs, their owners, display scale and physical and logical bounds.
+  See [Windows coordinates](https://github.com/EmpyEmpt/snapoleon/blob/v0.3.0/docs/CLI.md#windows-menus-dialogs-and-scaling).
+
+### Command line and MCP
+
+- Use `snapoleon capture --window-id ID` to target the exact window from `snapoleon list windows`.
+  Captures include the window details when available. Closed IDs give a clear hint to refresh the list.
+- Empty window names, malformed MCP IDs and conflicting pipeline output options are rejected.
+- The macOS dev harness keeps demo data outside the signed app and separate from the normal profile.
+
 ## [0.2.1] - 2026-10-26
 
 - The macOS disk image, the Windows installer and the MSI no longer ask you to accept a license before installing.

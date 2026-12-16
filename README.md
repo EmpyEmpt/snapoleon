@@ -169,7 +169,9 @@ claude mcp add snapoleon -- snapoleon mcp
 Its tools list monitors and windows, capture them, recognize text, decode codes and search the history. On a Mac,
 captures made from a terminal or an agent go through the running Snapoleon app, so its Screen Recording permission
 applies and your terminal needs none. To get the `snapoleon` command, use **Settings > Advanced > Command line
-tool** on a Mac; the Linux packages put it on your PATH, and on Windows it is `snapoleon.exe` in the install folder.
+tool** on a Mac. Windows setup adds the command to PATH. Restart your terminal or agent host after installing.
+If it is missing, check `%LOCALAPPDATA%\Programs\Snapoleon\snapoleon.exe` first. See [Windows CLI setup](docs/CLI.md#windows).
+Linux packages provide the command through the package manager.
 The windows are accessible too: VoiceOver, Narrator and UI agents find buttons and settings by name.
 
 Also for automation:
@@ -187,7 +189,7 @@ Full reference: [docs/CLI.md](docs/CLI.md).
 | | Status |
 |---|---|
 | macOS 14+ | Primary platform. Tested on macOS 27 on Apple Silicon. Capture uses ScreenCaptureKit, OCR uses Apple Vision. |
-| Windows 10 1809+ / 11 | Tested on Windows 11 x64. The Arm build is compiled and packaged but not tested on hardware yet. |
+| Windows 10 1809+ / 11 | Window-only screenshots require Windows 10 1903 or newer. Tested on Windows 11 x64. The Arm build is compiled and packaged but not tested on hardware yet. |
 | Linux | X11 and Wayland (through the desktop portals). Built and checked continuously; real-desktop testing is limited. Recording needs `ffmpeg`. |
 
 Something not working on your setup? Please [open an issue](https://github.com/EmpyEmpt/snapoleon/issues) with

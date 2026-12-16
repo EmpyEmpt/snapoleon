@@ -6256,7 +6256,7 @@ dependencies = [
 
 [[package]]
 name = "snap-ai"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -6269,7 +6269,7 @@ dependencies = [
 
 [[package]]
 name = "snap-annotate"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "image",
@@ -6283,7 +6283,7 @@ dependencies = [
 
 [[package]]
 name = "snap-capture"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -6311,7 +6311,7 @@ dependencies = [
 
 [[package]]
 name = "snap-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6328,7 +6328,7 @@ dependencies = [
 
 [[package]]
 name = "snap-engine"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -6366,7 +6366,7 @@ dependencies = [
 
 [[package]]
 name = "snap-history"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "image",
@@ -6380,7 +6380,7 @@ dependencies = [
 
 [[package]]
 name = "snap-image"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "fast_image_resize",
@@ -6397,7 +6397,7 @@ dependencies = [
 
 [[package]]
 name = "snap-ocr"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -6419,7 +6419,7 @@ dependencies = [
 
 [[package]]
 name = "snap-platform"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -6459,7 +6459,7 @@ dependencies = [
 
 [[package]]
 name = "snap-record"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -6494,7 +6494,7 @@ dependencies = [
 
 [[package]]
 name = "snap-redact"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "regex",
  "snap-core",
@@ -6502,7 +6502,7 @@ dependencies = [
 
 [[package]]
 name = "snap-shell"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -6527,7 +6527,7 @@ dependencies = [
 
 [[package]]
 name = "snap-ui"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "egui",
@@ -6538,7 +6538,7 @@ dependencies = [
 
 [[package]]
 name = "snap-upload"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6564,7 +6564,7 @@ dependencies = [
 
 [[package]]
 name = "snapoleon"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6599,7 +6599,7 @@ dependencies = [
 
 [[package]]
 name = "snapoleon-server"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
