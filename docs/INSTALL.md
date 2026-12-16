@@ -197,7 +197,8 @@ cargo install cargo-packager --locked --version 0.11.8
 cargo build --release -p snapoleon
 cargo packager --config packaging/windows/Packager.toml --release --formats nsis,wix   # Windows
 cargo packager --config packaging/Packager.toml --release --formats app,dmg    # macOS
-cargo packager --config packaging/Packager.toml --release --formats deb,appimage  # Linux
+cargo packager --config packaging/Packager.toml --release --formats deb  # Linux
+bash packaging/linux/make-appimage.sh   # Linux AppImage
 pwsh packaging/windows/make-portable.ps1 -Exe target/release/snapoleon.exe -Version 0.3.1   # portable zip
 ```
 

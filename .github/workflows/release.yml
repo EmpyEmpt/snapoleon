@@ -20,6 +20,10 @@ on:
       version:
         description: "Version without the leading v (dry run: builds artifacts, does not publish)"
         required: true
+      linux_run:
+        description: "Optional release run ID to repackage only Linux from its original binaries"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -32,6 +36,7 @@ env:
 
 jobs:
   windows:
+    if: ${{ !inputs.linux_run }}
     name: windows-${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -134,6 +139,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    if: ${{ !inputs.linux_run }}
     name: macos-universal
     runs-on: macos-15
     env:
@@ -233,6 +239,9 @@ jobs:
 
   linux:
     name: linux-${{ matrix.arch }}
+    permissions:
+      actions: read
+      contents: read
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -257,6 +266,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
+      - name: Recover Linux binary from a tagged release run
+        if: inputs.linux_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.linux_run }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch --depth=1 origin "refs/tags/v$VERSION:refs/tags/v$VERSION"
+          tag_commit=$(git rev-list -1 "v$VERSION")
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          jq -e --arg sha "$tag_commit" --arg tag "v$VERSION" \
+            '.event == "push" and .path == ".github/workflows/release.yml" and .head_branch == $tag and .head_sha == $sha' <<< "$run"
+          gh run download "$RUN_ID" --name "dist-linux-$ARCH" --dir "$RUNNER_TEMP/original"
+          mkdir -p target/release
+          tar -xzf "$RUNNER_TEMP/original/Snapoleon-$VERSION-linux-$ARCH.tar.gz" -C target/release ./snapoleon
+          git restore --source="$tag_commit" -- Cargo.toml packaging/Packager.toml
       - name: Set version
         run: |
           # Cargo.toml is the source of truth; the workflow cannot bump it without breaking --locked.
@@ -268,6 +294,7 @@ jobs:
           echo "V=$v" >> "$GITHUB_ENV"
           sed -i "s/^version = \".*\"/version = \"$v\"/" packaging/Packager.toml
       - name: Build
+        if: ${{ !inputs.linux_run }}
         run: |
           cargo build --release --locked -p snapoleon --target ${{ matrix.target }}
           mkdir -p target/release
@@ -277,14 +304,15 @@ jobs:
       - name: Package (.deb)
         run: cargo packager --config packaging/Packager.toml --release --formats deb
       - name: Package (AppImage)
-        # cargo-packager downloads linuxdeploy tools at runtime; do not fail the release if that breaks on one arch.
-        continue-on-error: true
-        run: cargo packager --config packaging/Packager.toml --release --formats appimage
+        run: |
+          bash packaging/linux/make-appimage.sh
+          app=target/packager/snapoleon_${V}_${{ matrix.arch }}.AppImage
+          "$app" --appimage-extract-and-run --version
       - name: Collect
         run: |
           mkdir -p dist
-          cp target/packager/*.deb "dist/Snapoleon-$V-linux-${{ matrix.arch }}.deb" || true
-          cp target/packager/*.AppImage "dist/Snapoleon-$V-linux-${{ matrix.arch }}.AppImage" || true
+          cp target/packager/*.deb "dist/Snapoleon-$V-linux-${{ matrix.arch }}.deb"
+          cp target/packager/*.AppImage "dist/Snapoleon-$V-linux-${{ matrix.arch }}.AppImage"
           # Flat tarball consumed by the Flatpak manifest and the AUR PKGBUILD.
           st="tarball-stage"
           mkdir -p "$st"
