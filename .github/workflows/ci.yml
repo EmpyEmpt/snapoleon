@@ -79,7 +79,7 @@ jobs:
           "$B" --help
           "$B" doctor
           "$B" qr encode hi -o "$RUNNER_TEMP/q.png"
-          "$B" qr decode "$RUNNER_TEMP/q.png" --json | grep -q '"hi"'
+          "$B" qr decode "$RUNNER_TEMP/q.png" --json | grep '"hi"'
           printf '%s\n' \
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
             '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \

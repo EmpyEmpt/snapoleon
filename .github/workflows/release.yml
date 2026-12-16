@@ -292,7 +292,7 @@ jobs:
           cp packaging/linux/app.snapoleon.Snapoleon.desktop packaging/linux/app.snapoleon.Snapoleon.metainfo.xml \
              packaging/linux/app.snapoleon.Snapoleon.mime.xml packaging/policy/policy.toml.example \
              LICENSE-MIT LICENSE-APACHE "$st/"
-          cp -r packaging/linux/icons "$st/icons"
+          cp -R packaging/linux/icons "$st/icons"
           tar -C "$st" -czf "dist/Snapoleon-$V-linux-${{ matrix.arch }}.tar.gz" .
       - uses: actions/upload-artifact@v4
         with:
@@ -318,7 +318,7 @@ jobs:
         working-directory: dist
         run: |
           ls -l
-          sha256sum * > SHA256SUMS
+          sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
       - name: Minisign signature
         if: env.MINISIGN_SECRET_KEY != ''
@@ -334,7 +334,7 @@ jobs:
           # The section of CHANGELOG.md for this version, without its heading; empty when there is none.
           v="${VERSION#v}"
           awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > release-notes.md
-          printf '\n**Checksums:** `SHA256SUMS`. Install help: [docs/INSTALL.md](https://github.com/%s/blob/%s/docs/INSTALL.md)\n' \
+          printf '\nDownload **SHA256SUMS** to verify the packages. See [installation instructions](https://github.com/%s/blob/%s/docs/INSTALL.md).\n' \
             "${{ github.repository }}" "${{ github.ref_name }}" >> release-notes.md
           cat release-notes.md
       - name: Create GitHub release
