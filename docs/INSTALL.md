@@ -27,9 +27,9 @@ Close Snapoleon and stop any MCP server using this installation before updating.
 and fails if the executable is locked. To install silently from PowerShell, wait for the installer to finish.
 
 ```powershell
-Start-Process .\Snapoleon-0.3.0-windows-x64-setup.exe -ArgumentList /S -Wait -PassThru
+Start-Process .\Snapoleon-0.3.1-windows-x64-setup.exe -ArgumentList /S -Wait -PassThru
 # Or, from an elevated shell
-msiexec /i Snapoleon-0.3.0-windows-x64.msi /qn
+msiexec /i Snapoleon-0.3.1-windows-x64.msi /qn
 ```
 
 Restart open terminals and agent hosts. If the command is missing, use the installed
@@ -198,7 +198,7 @@ cargo build --release -p snapoleon
 cargo packager --config packaging/windows/Packager.toml --release --formats nsis,wix   # Windows
 cargo packager --config packaging/Packager.toml --release --formats app,dmg    # macOS
 cargo packager --config packaging/Packager.toml --release --formats deb,appimage  # Linux
-pwsh packaging/windows/make-portable.ps1 -Exe target/release/snapoleon.exe -Version 0.3.0   # portable zip
+pwsh packaging/windows/make-portable.ps1 -Exe target/release/snapoleon.exe -Version 0.3.1   # portable zip
 ```
 
 On a Mac, `packaging/macos/bundle.sh` builds a signed `Snapoleon.app` for your own use without cargo-packager; see

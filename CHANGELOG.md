@@ -2,6 +2,15 @@
 
 All notable changes to Snapoleon. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.3.1] - 2026-12-16
+
+- On Windows, `doctor` and MCP `permissions` now flag noninteractive sessions. If an SSH shell or service
+  can list a monitor but cannot access its pixels, capture explains where to run Snapoleon.
+- The server container build keeps its installed Rust toolchain and Linux target.
+
+See [0.3.0](https://github.com/EmpyEmpt/snapoleon/releases/tag/v0.3.0) for Windows installer, PowerShell,
+window capture and scaling changes. Restart terminals and agent hosts to pick up the new PATH entry.
+
 ## [0.3.0] - 2026-12-16
 
 ### Windows
