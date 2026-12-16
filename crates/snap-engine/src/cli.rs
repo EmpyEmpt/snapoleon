@@ -84,11 +84,16 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Put a `snapoleon` command on PATH that runs this installation (macOS and Linux).
+    /// Put a `snapoleon` command on PATH that runs this installation.
     InstallCli {
         /// Folder to put it in (default: /usr/local/bin on macOS, ~/.local/bin on Linux).
+        #[cfg(unix)]
         #[arg(long, value_name = "DIR")]
         dir: Option<PathBuf>,
+        /// Remove the user PATH entry added by this copy of Snapoleon.
+        #[cfg(windows)]
+        #[arg(long)]
+        remove: bool,
     },
 }
 

@@ -41,7 +41,7 @@ list = "List monitors or windows, with the indexes, ids and rectangles the captu
 "list.monitors" = "The connected displays: index, name, rectangle in physical pixels, scale factor"
 "list.windows" = "The top-level windows, front to back: id, app, title, rectangle in physical pixels"
 doctor = "Check the installation: version, paths, the running app and the privacy permissions"
-install-cli = "Put a snapoleon command on PATH that runs this installation (macOS and Linux)"
+install-cli = "Put this installation's snapoleon command on PATH"
 
 [cli.arg]
 background = "Start in the tray without showing a window"
@@ -135,6 +135,7 @@ json = "Print the report as JSON"
 
 [cli.arg."install-cli"]
 dir = "Folder to put it in (default: /usr/local/bin on macOS, ~/.local/bin on Linux)"
+remove = "Remove the user PATH entry added by this copy of Snapoleon"
 
 [cli.list]
 primary = "primary"
@@ -177,9 +178,15 @@ app_screen = "Snapoleon cannot capture yet: turn it on in System Settings > Priv
 app_relaunch = "Snapoleon still cannot capture. If you have just turned it on in System Settings > Privacy & Security > Screen & System Audio Recording, macOS applies that only after a restart: run snapoleon quit, then open Snapoleon again."
 bare_binary = "This is a bare binary, not Snapoleon.app, so macOS gives it the permissions of the app it was started from. Build the app with packaging/macos/bundle.sh."
 install_cli = "No snapoleon command is on PATH. Run snapoleon install-cli, or install it from Settings > Advanced > Command line tool."
+windows_install = "Restart your terminal or agent after installing. If snapoleon is still missing, run the executable above with install-cli to add it to your user PATH."
+windows_shadowed = "The snapoleon command on PATH runs a different copy. Use the full path of the executable above or change the order of your PATH entries."
 
 [cli.install]
-windows = "The Windows installer already puts Snapoleon on PATH."
+restart_shell = "Restart your terminal or agent to pick up changes to PATH."
+portable = "In portable mode, run snapoleon.exe by its full path. To add it to PATH, use the Windows installer."
+windows_dir = "On Windows, install-cli adds Snapoleon's own folder to PATH. Choose an installation folder without semicolons or percent signs."
+invalid_path = "Windows user PATH has an unexpected format. Check it in Environment Variables and run install-cli again."
+path_too_long = "The Windows user PATH would be too long. Shorten it and run install-cli again."
 exists = "{path} already exists and was not installed by Snapoleon. Remove it, or choose another folder with --dir."
 not_on_path = "{dir} is not on your PATH. Add it to your shell profile to run snapoleon from anywhere."
 temporary = "Snapoleon is running from a disk image or a temporary copy. Move Snapoleon.app to the Applications folder, open it from there, and install the command again."

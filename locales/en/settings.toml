@@ -1084,10 +1084,13 @@ confirm = "Reset all settings"
 
 [settings.advanced.install_cli]
 label = "Command line tool"
-desc = "Add a snapoleon command to your PATH that runs this app, so terminals, scripts and agents can call it. macOS asks for an administrator password."
+desc = "Add snapoleon to your PATH for terminals, scripts and agents. Restart open terminals to pick up the change."
 button = "Install…"
 done = "Command line tool installed"
 failed = "Could not install the command line tool"
+
+[macos.settings.advanced.install_cli]
+desc = "Add snapoleon to your PATH for terminals, scripts and agents. macOS may ask for an administrator password."
 
 # --- Hotkeys: conflicts ------------------------------------------------------------------------------------------
 

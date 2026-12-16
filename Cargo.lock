@@ -6359,6 +6359,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows",
+ "windows-version",
+ "winreg",
  "x11rb",
 ]
 

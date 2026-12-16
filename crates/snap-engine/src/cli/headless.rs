@@ -65,8 +65,19 @@ fn execute(command: Command, settings: Settings) -> Result<i32> {
         }
         Command::List { what } => system::list_cmd(what),
         Command::Doctor { json } => system::doctor_cmd(json),
+        #[cfg(unix)]
         Command::InstallCli { dir } => {
             println!("{}", system::install_cli(dir.as_deref())?.display());
+            Ok(0)
+        }
+        #[cfg(windows)]
+        Command::InstallCli { remove } => {
+            if remove {
+                system::windows_path::remove()?;
+            } else {
+                println!("{}", system::install_cli(None)?.display());
+            }
+            eprintln!("{}", t("cli.install.restart_shell"));
             Ok(0)
         }
         Command::Url { .. } | Command::Edit { .. } | Command::Pin { .. } | Command::Settings | Command::Quit => {

@@ -8,6 +8,9 @@ use snap_core::{Error, Result, paths, t, tf};
 use super::{ListCommand, headless::print_json};
 use crate::agent;
 
+#[cfg(windows)]
+pub(super) mod windows_path;
+
 // --- list -----------------------------------------------------------------------------------------------------------
 
 pub(super) fn list_cmd(what: ListCommand) -> Result<i32> {
@@ -65,6 +68,10 @@ pub(super) fn doctor_cmd(json: bool) -> Result<i32> {
 
 /// Everything worth knowing when something does not work, as stable JSON keys.
 fn report() -> Value {
+    // On Windows current_exe is already absolute. canonicalize would give the user a verbatim \\?\ path.
+    #[cfg(windows)]
+    let exe = std::env::current_exe().ok();
+    #[cfg(unix)]
     let exe = std::env::current_exe().and_then(std::fs::canonicalize).ok();
     let app = match agent::app_status() {
         Some(app) => json!({ "running": true, "version": app.version, "pid": app.pid, "exe": app.exe, "permissions": app.permissions }),
@@ -140,6 +147,14 @@ fn print_report(r: &Value) {
         }
     } else {
         println!("{}", t("cli.doctor.no_permissions"));
+        #[cfg(windows)]
+        if r["on_path"].is_null() {
+            if r["portable"] == false {
+                println!("\n{}", t("cli.doctor.hint.windows_install"));
+            }
+        } else if installed_cli().is_none() {
+            println!("\n{}", t("cli.doctor.hint.windows_shadowed"));
+        }
     }
 }
 
@@ -189,6 +204,13 @@ fn designated_requirement(path: &Path) -> Option<String> {
     String::from_utf8_lossy(&text).lines().find_map(|l| l.strip_prefix("designated => ").map(str::to_owned))
 }
 
+#[cfg(windows)]
+fn os_version() -> Option<String> {
+    let v = windows_version::OsVersion::current();
+    Some(format!("{}.{}.{}.{}", v.major, v.minor, v.build, windows_version::revision()))
+}
+
+#[cfg(unix)]
 fn os_version() -> Option<String> {
     if cfg!(target_os = "macos") {
         let out = std::process::Command::new("sw_vers").arg("-productVersion").output().ok()?;
@@ -204,23 +226,35 @@ fn os_version() -> Option<String> {
 /// The first `snapoleon` on PATH.
 fn on_path() -> Option<PathBuf> {
     let name = if cfg!(windows) { "snapoleon.exe" } else { "snapoleon" };
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(name)).find(|p| p.is_file())
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        // A trailing semicolon must not advertise a binary in the current folder to a PowerShell user.
+        .filter(|dir| !cfg!(windows) || !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
 }
 
 // --- install-cli ----------------------------------------------------------------------------------------------------
 
 /// Marks a script written by [`install_cli`], so a later run may replace it.
+#[cfg(unix)]
 const SHIM_MARKER: &str = "# Installed by snapoleon install-cli.";
+
+/// Register this installation's own folder on the Windows user PATH.
+#[cfg(windows)]
+pub fn install_cli(dir: Option<&Path>) -> Result<PathBuf> {
+    if dir.is_some() {
+        return Err(Error::invalid(t("cli.install.windows_dir")));
+    }
+    windows_path::install()
+}
 
 /// Put a `snapoleon` command into `dir` (default: `/usr/local/bin` on macOS, `~/.local/bin` on Linux) that runs this
 /// installation, and return its path. It is a two-line shell script, not a symlink: macOS knows an app by the path its
 /// executable was started from, so a symlinked binary runs without its bundle (no bundle id, no Info.plist, and its
 /// own portable-mode guess), while `exec` of the real path keeps all of that. On macOS a folder this user may not
-/// write to is written through the administrator prompt. Windows installers put the app on PATH themselves.
+/// write to is written through the administrator prompt.
+#[cfg(unix)]
 pub fn install_cli(dir: Option<&Path>) -> Result<PathBuf> {
-    if cfg!(windows) {
-        return Err(Error::unsupported(t("cli.install.windows")));
-    }
     let exe = this_installation()?;
     #[cfg(target_os = "macos")]
     if on_temporary_mount(&exe) {
@@ -253,22 +287,28 @@ pub fn install_cli(dir: Option<&Path>) -> Result<PathBuf> {
     Ok(target)
 }
 
+/// Only the first match counts: an older build earlier on PATH would run instead of this copy.
+#[cfg(windows)]
+pub fn installed_cli() -> Option<PathBuf> {
+    let first = on_path()?;
+    let exe = std::env::current_exe().and_then(std::fs::canonicalize).ok()?;
+    (std::fs::canonicalize(&first).ok()? == exe).then_some(first)
+}
+
 /// The `snapoleon` command that runs this installation, if there is one: the script [`install_cli`] writes, a package
 /// manager's wrapper (the Homebrew cask's) or the executable itself, in a folder on PATH or in [`install_cli`]'s default
 /// folder. That folder counts because an app the system started sees only the system's PATH, not the shell's.
+#[cfg(unix)]
 pub fn installed_cli() -> Option<PathBuf> {
     let exe = this_installation().ok()?;
-    let name = if cfg!(windows) { "snapoleon.exe" } else { "snapoleon" };
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    if !cfg!(windows) {
-        dirs.extend(default_dir().ok());
-    }
+    dirs.extend(default_dir().ok());
     if cfg!(target_os = "macos") {
         // Where Homebrew puts its commands on Apple silicon (the cask's wrapper among them).
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
     }
     let target = exe.display().to_string();
-    dirs.into_iter().map(|dir| dir.join(name)).find(|candidate| {
+    dirs.into_iter().map(|dir| dir.join("snapoleon")).find(|candidate| {
         let runs_exe = std::fs::canonicalize(candidate).is_ok_and(|real| real == exe);
         // A wrapper script is a few lines that name the executable; anything bigger is some other program.
         let small = std::fs::metadata(candidate).is_ok_and(|m| m.is_file() && m.len() < 4096);
@@ -278,6 +318,7 @@ pub fn installed_cli() -> Option<PathBuf> {
 
 /// What a `snapoleon` command should run: this executable, resolved. An AppImage runs from a mount that is gone after
 /// it exits; the image itself is what to call.
+#[cfg(unix)]
 fn this_installation() -> Result<PathBuf> {
     match std::env::var_os("APPIMAGE") {
         Some(image) => Ok(PathBuf::from(image)),
@@ -286,6 +327,7 @@ fn this_installation() -> Result<PathBuf> {
 }
 
 /// Where [`install_cli`] puts the command unless told otherwise: `/usr/local/bin` on macOS, `~/.local/bin` on Linux.
+#[cfg(unix)]
 fn default_dir() -> Result<PathBuf> {
     if cfg!(target_os = "macos") {
         return Ok(PathBuf::from("/usr/local/bin"));
@@ -309,11 +351,13 @@ fn on_temporary_mount(path: &Path) -> bool {
     unsafe { libc::statfs(c.as_ptr(), &mut fs) == 0 && fs.f_flags & libc::MNT_RDONLY as u32 != 0 }
 }
 
+#[cfg(unix)]
 fn is_shim(path: &Path) -> bool {
     std::fs::read_to_string(path).is_ok_and(|s| s.contains(SHIM_MARKER))
 }
 
 /// Single-quoted for `sh`.
+#[cfg(unix)]
 fn sh_quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
@@ -330,12 +374,8 @@ fn write_script(dir: &Path, target: &Path, script: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn write_script(_dir: &Path, _target: &Path, _script: &str) -> Result<()> {
-    Err(Error::unsupported(t("cli.install.windows")))
-}
-
 /// The same through `osascript`'s administrator prompt, for `/usr/local/bin`, which belongs to root on a fresh Mac.
+#[cfg(unix)]
 fn write_script_as_admin(dir: &Path, target: &Path, script: &str) -> Result<()> {
     let tmp = std::env::temp_dir().join(format!("snapoleon-install-{}", std::process::id()));
     std::fs::write(&tmp, script)?;
