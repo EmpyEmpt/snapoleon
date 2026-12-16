@@ -16,7 +16,15 @@ pub(crate) fn other(msg: impl Display) -> Error {
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn exe_path() -> snap_core::Result<PathBuf> {
-    Ok(std::env::current_exe()?)
+    let exe = std::env::current_exe()?;
+    // Shell actions and startup must not allocate a terminal.
+    #[cfg(windows)]
+    let exe = {
+        let launcher = exe.with_file_name("snapoleon-gui.exe");
+        // A single-bin source build has no desktop launcher.
+        if launcher.is_file() { launcher } else { exe }
+    };
+    Ok(exe)
 }
 
 /// Spawn a helper process without waiting for it. A reaper thread collects the

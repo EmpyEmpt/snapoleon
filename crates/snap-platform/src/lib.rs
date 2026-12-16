@@ -1,6 +1,6 @@
 //! OS integration for Snapoleon: global hotkeys, tray icon, clipboard,
 //! notifications, single-instance IPC, autostart, secrets, URL scheme,
-//! managed policy, permissions, open/reveal, console attach, DPI and sound.
+//! managed policy, permissions, open/reveal, DPI and sound.
 //!
 //! Every function compiles on Windows, macOS and Linux; where a backend cannot
 //! exist the call returns [`snap_core::Error::Unsupported`].
@@ -11,7 +11,6 @@
 
 pub mod autostart;
 pub mod clipboard;
-pub mod console;
 pub mod dpi;
 pub mod drag;
 pub mod hotkeys;

@@ -7,10 +7,15 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 build = "build.rs"
+default-run = "snapoleon"
 
 [[bin]]
 name = "snapoleon"
 path = "src/main.rs"
+
+[[bin]]
+name = "snapoleon-gui"
+path = "src/gui.rs"
 
 [features]
 # The renderer; crates/snap-shell/build.rs says how the two combine. macOS always draws with wgpu.

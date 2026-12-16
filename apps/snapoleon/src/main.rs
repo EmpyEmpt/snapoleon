@@ -3,9 +3,6 @@
 //! `snapoleon` with no arguments starts the tray app (single instance). Headless subcommands run
 //! right here; GUI-bound ones go to the running instance over IPC, or start it.
 
-// A GUI-subsystem binary in release builds; `console::attach` gives CLI output back its terminal.
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-
 mod actions;
 mod app;
 mod commands;
@@ -23,6 +20,8 @@ mod server_events;
 mod theme;
 mod tray;
 mod views;
+#[cfg(windows)]
+mod windows_start;
 
 use std::process::ExitCode;
 
@@ -36,7 +35,7 @@ use snap_shell::ShellConfig;
 use crate::app::{App, Startup};
 
 fn main() -> ExitCode {
-    snap_platform::console::attach();
+    snap_platform::dpi::init();
 
     // The language comes from the settings and decides the help text, so they are read before the arguments.
     let settings = load_settings();
@@ -75,6 +74,18 @@ fn run_gui(request: Option<snap_core::ipc::Request>, background: bool, mut setti
     if dev.is_none() && request == Some(snap_core::ipc::Request::Quit) {
         return ExitCode::SUCCESS;
     }
+    #[cfg(windows)]
+    if dev.is_none() && has_console() {
+        init_logging(logging::Sink::Console);
+        return match start_from_console(request, background) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(e) => {
+                eprintln!("{}", notices::error_text(&e));
+                ExitCode::FAILURE
+            }
+        };
+    }
     #[cfg(target_os = "macos")]
     if dev.is_none()
         && let Some(code) = launch::relaunch(request.as_ref(), background)
@@ -103,6 +114,32 @@ fn run_gui(request: Option<snap_core::ipc::Request>, background: bool, mut setti
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(windows)]
+fn has_console() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetConsoleWindow() -> *mut std::ffi::c_void;
+    }
+    // A DETACHED_PROCESS has no console. A pseudoconsole still has a message-only HWND.
+    !unsafe { GetConsoleWindow() }.is_null()
+}
+
+/// Let PowerShell wait for the requested operation, never for the lifetime of the tray process.
+#[cfg(windows)]
+fn start_from_console(request: Option<snap_core::ipc::Request>, background: bool) -> snap_core::Result<bool> {
+    use std::time::{Duration, Instant};
+    let tray = background || request.is_some();
+    let mut app = windows_start::start(tray.then_some(snap_platform::autostart::BACKGROUND_ARG))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !snap_platform::ipc::instance_running() {
+        if app.try_wait()?.is_some() || Instant::now() >= deadline {
+            return Err(snap_core::Error::Other(anyhow::anyhow!(snap_core::t("app.ipc.no_answer").into_owned())));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(request.is_none() || ipc::forward(request, background))
 }
 
 /// Starts logging, then repeats what `load_settings` could only say before there was a log.

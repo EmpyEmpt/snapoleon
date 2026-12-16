@@ -22,7 +22,7 @@ mod imp {
     use snap_core::{APP_NAME, PROJECT_EXT, Result, URL_SCHEME};
     use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
     use winreg::RegKey;
-    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
     use crate::util::exe_path;
 
@@ -31,9 +31,17 @@ mod imp {
     pub fn register() -> Result<()> {
         let exe = exe_path()?;
         let exe = exe.display();
-        let classes = RegKey::predef(HKEY_CURRENT_USER).create_subkey(r"Software\Classes")?.0;
         let (open_url, open_project) = (format!("\"{exe}\" url \"%1\""), format!("\"{exe}\" edit \"%1\""));
 
+        // Leave the MSI's machine-wide registrations under Windows Installer's control.
+        if RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey(format!(r"Software\Classes\{URL_SCHEME}\shell\open\command"))
+            .and_then(|k| k.get_value::<String, _>(""))
+            .is_ok_and(|s| s.eq_ignore_ascii_case(&open_url))
+        {
+            return Ok(());
+        }
+        let classes = RegKey::predef(HKEY_CURRENT_USER).create_subkey(r"Software\Classes")?.0;
         // Already pointing at this executable (the app calls this on every start): leave the shell alone.
         let registered =
             |key: &str| classes.open_subkey(format!(r"{key}\shell\open\command")).and_then(|k| k.get_value::<String, _>("")).ok();

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use image::{Rgba, RgbaImage};
 use snap_core::hotkey::{Action, HotkeyBinding};
 use snap_core::ipc::{Request, Response};
-use snap_platform::{autostart, clipboard, console, dpi, hotkeys, ipc, notify, open, permissions, policy, scheme, secrets, sound, tray};
+use snap_platform::{autostart, clipboard, dpi, hotkeys, ipc, notify, open, permissions, policy, scheme, secrets, sound, tray};
 
 fn out_dir() -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/smoke/snap-platform");
@@ -83,7 +83,6 @@ fn main() {
     let dir = out_dir();
 
     dpi::init();
-    console::attach();
     #[cfg(windows)]
     {
         use windows::Win32::UI::HiDpi::{

@@ -17,8 +17,9 @@ fn main() {
     let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
     let (major, minor, patch) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0));
 
-    let rc = format!(
-        r#"1 ICON "{icon}"
+    for binary in ["snapoleon", "snapoleon-gui"] {
+        let rc = format!(
+            r#"1 ICON "{icon}"
 1 24 "{manifest}"
 1 VERSIONINFO
 FILEVERSION {major},{minor},{patch},0
@@ -30,8 +31,8 @@ BEGIN
     BEGIN
       VALUE "ProductName", "Snapoleon"
       VALUE "FileDescription", "Snapoleon"
-      VALUE "InternalName", "snapoleon"
-      VALUE "OriginalFilename", "snapoleon.exe"
+      VALUE "InternalName", "{binary}"
+      VALUE "OriginalFilename", "{binary}.exe"
       VALUE "FileVersion", "{version}"
       VALUE "ProductVersion", "{version}"
       VALUE "LegalCopyright", "MIT OR Apache-2.0"
@@ -43,11 +44,11 @@ BEGIN
   END
 END
 "#,
-        icon = rc_path("snapoleon.ico"),
-        manifest = rc_path("snapoleon.manifest"),
-    );
-
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("snapoleon.rc");
-    fs::write(&out, rc).expect("write resource script");
-    embed_resource::compile(&out, embed_resource::NONE).manifest_required().unwrap();
+            icon = rc_path("snapoleon.ico"),
+            manifest = rc_path("snapoleon.manifest"),
+        );
+        let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join(format!("{binary}.rc"));
+        fs::write(&out, rc).expect("write resource script");
+        embed_resource::compile_for(&out, [binary], embed_resource::NONE).manifest_required().unwrap();
+    }
 }

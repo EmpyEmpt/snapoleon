@@ -36,6 +36,8 @@ impl Program {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "snapoleon".into());
         let command = if snap_engine::cli::installed_cli().is_some() {
             "snapoleon".to_string()
+        } else if cfg!(windows) {
+            format!("& '{}'", exe.replace('\'', "''"))
         } else if exe.contains(' ') {
             format!("\"{exe}\"")
         } else {
@@ -197,10 +199,12 @@ fn command_line(ui: &mut Ui, rc: &mut Rows, cx: &mut ViewCx, program: &Program) 
     // Desktop apps start MCP servers without the shell's PATH, so their configuration names the executable itself.
     let mcp_json = serde_json::json!({ "mcpServers": { "snapoleon": { "command": program.exe, "args": ["mcp"] } } });
     let mcp = serde_json::to_string_pretty(&mcp_json).unwrap_or_default();
-    let claude_code = format!("claude mcp add snapoleon -- {command} mcp");
+    // PowerShell's call operator starts a command. It isn't part of a path passed to another program.
+    let mcp_program = if cfg!(windows) { format!("'{}'", program.exe.replace('\'', "''")) } else { command.clone() };
+    let claude_code = format!("claude mcp add snapoleon -- {mcp_program} mcp");
 
     rc.section(ui, &s("advanced.section.cli"), |ui, rc| {
-        if cfg!(not(windows)) {
+        if !cfg!(windows) || !rc.env.portable {
             rc.row(ui, "advanced.install_cli", |ui| {
                 if widgets::secondary_button(ui, &s("advanced.install_cli.button")).clicked() {
                     install_cli(cx);
