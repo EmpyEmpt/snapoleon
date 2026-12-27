@@ -2,7 +2,7 @@
 //! Pixel history and recognized text belong to one stream and never enter a global cache.
 
 use std::sync::{
-    OnceLock,
+    Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -10,7 +10,7 @@ use objc2::rc::autoreleasepool;
 use snap_core::{Error, RectF, Result, RgbaImage, settings::OcrSettings, tf};
 use sokol_ocr::{Compute, Engine, Frame, Incremental, Line, Options, Rect};
 
-use crate::{OcrBackend, OcrLine, OcrOptions, OcrResult, OcrSession, OcrUpdateStats, OcrWord};
+use crate::{OcrBackend, OcrLine, OcrOptions, OcrResult, OcrSession, OcrUpdateStats, OcrWord, Preparation};
 
 // Auto switches the whole frame to Vision when any line is uncertain. This avoids
 // merging incompatible reading orders or reporting Vision words as Sokol output.
@@ -45,9 +45,17 @@ fn failure(details: &str) -> Error {
 // Avoid retrying a failed model initialization on every captured frame.
 static MODEL: OnceLock<Result<Engine, String>> = OnceLock::new();
 static PERSISTENT: AtomicBool = AtomicBool::new(false);
+// OnceLock::get alone cannot distinguish a cold model from one being loaded.
+static START: Mutex<Preparation> = Mutex::new(Preparation::Cold);
 
 fn engine() -> Result<&'static Engine> {
-    let engine = MODEL.get_or_init(|| Engine::embedded(Compute::Auto)).as_ref().map_err(|e| failure(e))?;
+    let engine = MODEL
+        .get_or_init(|| {
+            *START.lock().unwrap_or_else(|e| e.into_inner()) = Preparation::Preparing;
+            Engine::embedded(Compute::Auto)
+        })
+        .as_ref()
+        .map_err(|e| failure(e))?;
     // The first real read may win a race against startup. Starting the CPU
     // model alone does not mean the accelerator has been prepared.
     if PERSISTENT.load(Ordering::Acquire) {
@@ -62,17 +70,38 @@ pub(crate) fn initialized() -> bool {
 
 /// Long-lived callers can issue a Sokol request even on a native profile.
 /// Only load a model in advance when the user has selected it.
-pub(crate) fn persistent(selected: bool) {
-    static START: OnceLock<()> = OnceLock::new();
+pub(crate) fn persistent(selected: bool) -> Result<()> {
     PERSISTENT.store(true, Ordering::Release);
-    if selected {
-        START.get_or_init(|| {
-            let _ = std::thread::Builder::new().name("snap-sokol-prewarm".into()).spawn(|| {
-                if let Err(e) = engine() {
-                    tracing::debug!("Sokol OCR warm-up: {e}");
-                }
-            });
-        });
+    if !selected {
+        return Ok(());
+    }
+    if let Some(model) = MODEL.get() {
+        if let Ok(engine) = model {
+            engine.warm_up();
+        }
+        return Ok(());
+    }
+    let mut start = START.lock().unwrap_or_else(|e| e.into_inner());
+    if *start == Preparation::Preparing {
+        return Ok(());
+    }
+    *start = Preparation::Preparing;
+    if let Err(e) = std::thread::Builder::new().name("snap-sokol-prewarm".into()).spawn(|| {
+        if let Err(e) = engine() {
+            tracing::debug!("Sokol OCR warm-up: {e}");
+        }
+    }) {
+        *start = Preparation::Failed;
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+pub(crate) fn preparation() -> (Preparation, Option<&'static str>) {
+    match MODEL.get() {
+        Some(Ok(engine)) => (Preparation::Ready, Some(engine.backend())),
+        Some(Err(_)) => (Preparation::Failed, None),
+        None => (*START.lock().unwrap_or_else(|e| e.into_inner()), None),
     }
 }
 

@@ -14,6 +14,7 @@ ocrs_ready = "Models downloaded"
 ocrs_download = "Models (about 12 MB) are downloaded on first use"
 
 [ocr.error]
+prepare_unsupported = "OCR preparation requires macOS."
 engine = "Choose auto, native or sokol for OCR."
 sokol_disabled = "Sokol OCR needs a macOS build with the sokol feature enabled."
 sokol_line = "Single-line mode requires Sokol OCR. Choose sokol or auto."

@@ -119,6 +119,8 @@ a stored frame without reading the desktop again, call **`get_capture`**.
 {"id":"previous_capture_id","region":{"x":20,"y":10,"w":200,"h":40}}
 ```
 
+Both `get_capture` and `pin_capture` accept `capture_id` as an alias for `id`. Pass exactly one.
+
 Here `(20,10)` is relative to the stored pixels. For a stored crop starting at `(20,80)` in a window,
 the requested area starts at `(40,90)` in that window. Desktop `capture_region` coordinates can be negative.
 
@@ -245,6 +247,27 @@ to 9,437,184 pixels (4096 × 2304 by area). Larger views still support full OCR.
 Only the latest unmasked live capture can update the stream's OCR state. Keep the same view,
 settings and options. The stream holds one OCR reference for up to 10 seconds of OCR inactivity.
 Older IDs and masked live captures use independent reads unless a cached result is available.
+
+### Prepare a macOS reader
+
+Call **`profile`** early in a persistent session to request background preparation.
+This call uses no screen pixels and leaves desktop preferences unchanged.
+
+```json
+{"prepare_ocr":"auto"}
+```
+
+Choose `sokol` for the embedded bilingual reader, `native` for Apple Vision, or `auto` for
+Vision and Sokol when the saved languages allow it. Check `profile({})` in the same process
+for `ocr.sokol`, `ocr.vision`, `ocr.active_device` and `ocr.model_step`. The two engine states
+are `cold`, `preparing`, `ready`, `failed` or `unavailable`. Sokol can serve on CPU while it
+prepares an accelerated backend. Vision may still need additional specialization after the
+first request, especially on a different OS build. Reading status does not wait for compilation.
+
+For an urgent English or Russian read, request `"engine":"sokol"` explicitly. The automatic
+mode can wait for Vision on uncertain lines. Automatic masking always performs its separate
+regular-engine scan, which may take longer and, for the bundled OCRs engine, may download a
+model on first use. No screenshot is included in that download.
 
 ### Read an OCR profile
 

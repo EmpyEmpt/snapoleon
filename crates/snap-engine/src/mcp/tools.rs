@@ -103,6 +103,15 @@ fn resolve(args: &Value) -> Result<WindowInfo> {
         _ => Err(invalid("id")),
     }
 }
+/// The tool that returns a capture calls this field capture_id. Keep
+/// accepting id for earlier clients, without guessing between two values.
+fn stored_id(args: &Value) -> Result<&str> {
+    match (args.get("capture_id"), args.get("id")) {
+        (Some(_), None) => required(args, "capture_id"),
+        (None, Some(_)) => required(args, "id"),
+        _ => Err(Error::invalid(t("mcp.error.need_capture"))),
+    }
+}
 fn baseline(args: &Value) -> Result<Option<&str>> {
     match (args.get("since_id"), args.get("since")) {
         (Some(_), None) => required(args, "since_id").map(Some),
@@ -128,6 +137,10 @@ impl Tools {
         settings.privacy = fresh.privacy;
         let engine = Engine::with_parts(settings, self.engine.secrets(), self.engine.history());
         Some(Self { engine, store: Arc::clone(&self.store), streams: self.streams.clone(), permission_hint: Default::default() })
+    }
+
+    pub(super) fn prepare_ocr(&self, name: &str) -> Result<()> {
+        snap_ocr::prepare_mcp(&self.engine.settings().ocr, crate::ocr_backend(Some(name))?)
     }
 
     pub(super) fn call(&self, name: &str, args: &Value, cancelled: &AtomicBool) -> Result<Output> {
@@ -164,7 +177,7 @@ impl Tools {
             "inspect_window" => self.inspect_window(args),
             "pin_capture" => {
                 let ttl = flag(args, "pin", true)?.then(|| number(args, "ttl_seconds", 1, 3600, 600)).transpose()?;
-                Ok(Output::data(self.store.pin(required(args, "id")?, ttl)?))
+                Ok(Output::data(self.store.pin(stored_id(args)?, ttl)?))
             }
             "diff_captures" => {
                 let before = self.lookup(required(args, "before_id")?)?;
@@ -175,7 +188,7 @@ impl Tools {
             "decode_codes" => self.decode_codes(args),
             "search_history" => self.search_history(args),
             "get_capture" => {
-                let frame = self.masked_source(self.lookup(required(args, "id")?)?, args)?;
+                let frame = self.masked_source(self.lookup(stored_id(args)?)?, args)?;
                 self.deliver(&frame, args, None, "image", &[], json!({"lookup_ms":ms(start)}))
             }
             other => Err(Error::NotFound(other.to_string())),

@@ -14,6 +14,7 @@ ocrs_ready = "Модели загружены"
 ocrs_download = "Модели (около 12 МБ) будут загружены при первом использовании"
 
 [ocr.error]
+prepare_unsupported = "Предварительная подготовка OCR доступна только на macOS."
 engine = "Для распознавания выберите auto, native или sokol."
 sokol_disabled = "Для Sokol OCR нужна сборка для macOS с поддержкой sokol."
 sokol_line = "Для распознавания одной строки нужен Sokol OCR. Выберите sokol или auto."

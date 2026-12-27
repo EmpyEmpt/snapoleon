@@ -28,7 +28,7 @@ const TOOLS: &[(&str, InputSchema)] = &[
     ("decode_codes", || object(source(), &[])),
     ("search_history", search_history),
     ("permissions", empty),
-    ("profile", empty),
+    ("profile", delivery_profile),
 ];
 
 pub(in crate::mcp) fn exists(name: &str) -> bool {
@@ -65,6 +65,9 @@ pub(in crate::mcp) fn validate(name: &str, args: &Value) -> Result<()> {
             if mode == Some("text") && since.is_some() {
                 return Err(invalid("output"));
             }
+        }
+        "get_capture" | "pin_capture" => {
+            super::stored_id(args)?;
         }
         "watch_window" => {
             reads_text |= watch::parse(args)?.uses_ocr();
@@ -346,23 +349,37 @@ fn inspect_window() -> Value {
     object(fields, &[])
 }
 
+fn delivery_profile() -> Value {
+    if cfg!(target_os = "macos") {
+        object(
+            json!({
+                "prepare_ocr": { "type": "string", "enum": crate::OCR_ENGINES, "description": t("agent_tools.arg.prepare_ocr") },
+            }),
+            &[],
+        )
+    } else {
+        empty()
+    }
+}
+
 fn get_capture() -> Value {
     let fields = merge([
         preview(),
         ocr_options(),
-        json!({ "id": capture_id(), "region": region(), "save_to": save_to(), "output": image_output() }),
+        json!({ "id": capture_id(), "capture_id": capture_id(), "region": region(), "save_to": save_to(), "output": image_output() }),
     ]);
-    object(fields, &["id"])
+    object(fields, &[])
 }
 
 fn pin_capture() -> Value {
+    let session_id = json!({ "type": "string", "minLength": 1, "description": t("agent_tools.arg.session_id") });
     object(
         json!({
-            "id": { "type": "string", "minLength": 1, "description": t("agent_tools.arg.session_id") },
+            "id": session_id, "capture_id": session_id,
             "pin": { "type": "boolean", "default": true, "description": t("agent_tools.arg.pin") },
             "ttl_seconds": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 },
         }),
-        &["id"],
+        &[],
     )
 }
 

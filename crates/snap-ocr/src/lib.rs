@@ -17,10 +17,7 @@ mod tesseract;
 mod ocrs_engine;
 
 use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -135,17 +132,59 @@ fn recognize_source(
     Err(Error::NotFound(tf("ocr.error.no_engine", &[("details", &failures.join("; "))])))
 }
 
-/// A successful accurate request has prepared Apple Vision's models in this process.
-static NATIVE_READY: AtomicBool = AtomicBool::new(false);
-
-// Settings changes replace pending work, including cancellation when the newly
-// selected engine needs no preparation. Never hold the lock during recognition.
-struct Warmup {
-    running: bool,
-    vision: Option<Vec<String>>,
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Preparation {
+    Unavailable,
+    Cold,
+    Preparing,
+    Ready,
+    Failed,
 }
 
-static WARMUP: Mutex<Warmup> = Mutex::new(Warmup { running: false, vision: None });
+#[derive(Serialize)]
+struct PreparationStatus {
+    sokol: Preparation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_device: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_step: Option<&'static str>,
+    vision: Preparation,
+}
+
+/// Process-local snapshot. Vision is ready after an accurate request succeeds,
+/// which cannot guarantee that Apple has compiled every future configuration.
+/// Sokol can serve requests on CPU while preparing another device.
+pub fn preparation_status() -> impl Serialize {
+    #[cfg(all(target_os = "macos", feature = "sokol"))]
+    let (sokol, active_device) = platform::sokol::preparation();
+    #[cfg(not(all(target_os = "macos", feature = "sokol")))]
+    let (sokol, active_device) = (Preparation::Unavailable, None);
+    let work = warmup();
+    let vision = if work.pending.is_some() { Preparation::Preparing } else { work.state };
+    PreparationStatus { sokol, active_device, model_step: sokol_model_step(), vision }
+}
+
+// Settings changes replace delayed work. Explicit requests can wake that worker
+// without waiting for startup or for an accurate request already in progress.
+struct Warmup {
+    worker: bool,
+    pending: Option<Vec<String>>,
+    immediate: bool,
+    state: Preparation,
+}
+
+static WARMUP: Mutex<Warmup> = Mutex::new(Warmup {
+    worker: false,
+    pending: None,
+    immediate: false,
+    state: if cfg!(target_os = "macos") { Preparation::Cold } else { Preparation::Unavailable },
+});
+static VISION_CHANGED: Condvar = Condvar::new();
+
+fn warmup() -> MutexGuard<'static, Warmup> {
+    WARMUP.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Models that can participate in a normal request and have yet to initialize.
 fn cold_models(s: &OcrSettings) -> (bool, bool) {
@@ -156,7 +195,7 @@ fn cold_models(s: &OcrSettings) -> (bool, bool) {
     #[cfg(not(all(target_os = "macos", feature = "sokol")))]
     let sokol = false;
     let vision = cfg!(target_os = "macos")
-        && !NATIVE_READY.load(Ordering::Relaxed)
+        && warmup().state != Preparation::Ready
         && match backend {
             OcrBackend::Sokol => false,
             OcrBackend::Default => matches!(s.engine, OcrEngine::Auto | OcrEngine::Native),
@@ -184,6 +223,27 @@ pub fn prewarm_mcp(s: &OcrSettings) {
     queue_warmup(s, selected);
 }
 
+/// Explicitly prepare a local macOS backend in this process without changing
+/// preferences, taking a capture, or waiting for model initialization.
+pub fn prepare_mcp(settings: &OcrSettings, backend: OcrBackend) -> Result<()> {
+    if !cfg!(target_os = "macos") {
+        return Err(Error::unsupported(t("ocr.error.prepare_unsupported")));
+    }
+    if backend == OcrBackend::Default {
+        return Err(Error::invalid(t("ocr.error.engine")));
+    }
+    if backend != OcrBackend::Native {
+        #[cfg(all(target_os = "macos", feature = "sokol"))]
+        platform::sokol::persistent(backend == OcrBackend::Sokol || sokol_supports_languages(&settings.languages))?;
+        #[cfg(not(all(target_os = "macos", feature = "sokol")))]
+        return Err(Error::unsupported(t("ocr.error.sokol_disabled")));
+    }
+    if backend != OcrBackend::Sokol {
+        queue_vision(Some(&settings.languages), true)?;
+    }
+    Ok(())
+}
+
 fn queue_warmup(s: &OcrSettings, enabled: bool) {
     if !cfg!(target_os = "macos") {
         return;
@@ -192,39 +252,84 @@ fn queue_warmup(s: &OcrSettings, enabled: bool) {
     // The accelerator should be ready for the second read, even if Vision
     // is still compiling. Keep single-shot CLI calls free of startup tasks.
     #[cfg(all(target_os = "macos", feature = "sokol"))]
-    platform::sokol::persistent(_sokol);
-    let mut work = WARMUP.lock().unwrap_or_else(|e| e.into_inner());
-    work.vision = vision.then(|| s.languages.clone());
-    if work.running || work.vision.is_none() {
-        return;
+    if let Err(e) = platform::sokol::persistent(_sokol) {
+        tracing::debug!("Sokol OCR warm-up: {e}");
     }
-    work.running = true;
-    if let Err(e) = std::thread::Builder::new().name("snap-ocr-prewarm".into()).spawn(warm_models) {
-        work.running = false;
+    if let Err(e) = queue_vision(vision.then_some(s.languages.as_slice()), false) {
         tracing::debug!("text recognition warm-up: {e}");
     }
 }
 
-fn warm_models() {
-    // Let startup finish. Short-lived MCP invocations usually exit during this delay.
-    std::thread::sleep(Duration::from_secs(3));
-    loop {
-        let mut work = WARMUP.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(languages) = work.vision.take().filter(|_| !NATIVE_READY.load(Ordering::Relaxed)) else {
-            work.running = false;
-            return;
-        };
-        drop(work);
-        let began = Instant::now();
-        // A blank picture is enough: the models are compiled before anything is detected.
-        let blank = RgbaImage::from_pixel(64, 32, image::Rgba([255; 4]));
-        match platform::recognize(&blank, &languages, OcrOptions::default(), None) {
-            Ok(_) => {
-                NATIVE_READY.store(true, Ordering::Relaxed);
-                tracing::info!("text recognition ready after {} ms", began.elapsed().as_millis());
-            }
-            Err(e) => tracing::debug!("text recognition warm-up: {e}"),
+fn queue_vision(languages: Option<&[String]>, immediate: bool) -> Result<()> {
+    let mut work = warmup();
+    if work.immediate || matches!(work.state, Preparation::Ready | Preparation::Preparing) {
+        return Ok(());
+    }
+    work.pending = languages.map(<[String]>::to_vec);
+    work.immediate = immediate;
+    if work.worker {
+        VISION_CHANGED.notify_all();
+    } else if work.pending.is_some() {
+        work.worker = true;
+        if let Err(e) = std::thread::Builder::new().name("snap-ocr-prewarm".into()).spawn(warm_models) {
+            work.worker = false;
+            work.pending = None;
+            work.immediate = false;
+            work.state = Preparation::Failed;
+            return Err(e.into());
         }
+    }
+    Ok(())
+}
+
+fn warm_models() {
+    // Short-lived MCP invocations usually exit during this delay.
+    let (mut work, _) = VISION_CHANGED
+        .wait_timeout_while(warmup(), Duration::from_secs(3), |w| w.pending.is_some() && !w.immediate)
+        .unwrap_or_else(|e| e.into_inner());
+    work.worker = false;
+    let Some(languages) = work.pending.take() else { return };
+    let first = FirstVision::begin(work);
+    let began = Instant::now();
+    // A blank picture is enough: the models are compiled before anything is detected.
+    let blank = RgbaImage::from_pixel(64, 32, image::Rgba([255; 4]));
+    match first.finish(platform::recognize(&blank, &languages, OcrOptions::default(), None)) {
+        Ok(_) => tracing::info!("text recognition ready after {} ms", began.elapsed().as_millis()),
+        Err(e) => tracing::debug!("text recognition warm-up: {e}"),
+    }
+}
+
+// Only the first accurate Vision call needs coordination. Release the queue
+// lock before OCR, and wake any waiting reads even if the initializer unwinds.
+struct FirstVision(Preparation);
+
+impl FirstVision {
+    fn begin(mut work: MutexGuard<'_, Warmup>) -> Self {
+        work.state = Preparation::Preparing;
+        work.pending = None;
+        work.immediate = false;
+        VISION_CHANGED.notify_all();
+        Self(Preparation::Failed)
+    }
+
+    fn for_read() -> Option<Self> {
+        let work = VISION_CHANGED.wait_while(warmup(), |w| w.state == Preparation::Preparing).unwrap_or_else(|e| e.into_inner());
+        // A real request takes the place of any queued blank image.
+        (work.state != Preparation::Ready).then(|| Self::begin(work))
+    }
+
+    fn finish(mut self, result: Result<OcrResult>) -> Result<OcrResult> {
+        if result.is_ok() {
+            self.0 = Preparation::Ready;
+        }
+        result
+    }
+}
+
+impl Drop for FirstVision {
+    fn drop(&mut self) {
+        warmup().state = self.0;
+        VISION_CHANGED.notify_all();
     }
 }
 
@@ -241,15 +346,14 @@ fn run_engine(
             if cfg!(target_os = "macos") && options.fast {
                 return run::single_pass(img, &backend);
             }
-            if cfg!(target_os = "macos") && !NATIVE_READY.load(Ordering::Relaxed) {
-                // This real request takes the place of any queued blank image.
-                WARMUP.lock().unwrap_or_else(|e| e.into_inner()).vision = None;
-            }
-            let result = run::run(img, &backend)?;
-            if cfg!(target_os = "macos") {
-                NATIVE_READY.store(true, Ordering::Relaxed);
-            }
-            Ok(result)
+            run::run(img, &|part| {
+                if cfg!(target_os = "macos")
+                    && let Some(first) = FirstVision::for_read()
+                {
+                    return first.finish(backend(part));
+                }
+                backend(part)
+            })
         }
         OcrEngine::Tesseract => run::run(img, &|part| tesseract::recognize(part, s)),
         OcrEngine::Ocrs => run_ocrs(img),

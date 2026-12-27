@@ -232,7 +232,17 @@ fn handle_message<'scope, W: Write + Send>(
             }
             if name == "profile" {
                 let previous = session.lock().previous.clone();
-                let result = tools::Output::data(json!({ "previous": previous })).into_result(false);
+                if let Some(engine) = args.get("prepare_ocr").and_then(Value::as_str)
+                    && let Err(error) = preferences.tools(&args).and_then(|tools| tools.prepare_ocr(engine))
+                {
+                    let output = tools::Output::text(crate::exec::error_text(&error));
+                    return Some(success(&id, output.into_result(true)));
+                }
+                let mut data = json!({ "previous": previous });
+                if cfg!(target_os = "macos") {
+                    data["ocr"] = json!(snap_ocr::preparation_status());
+                }
+                let result = tools::Output::data(data).into_result(false);
                 return Some(success(&id, result));
             }
             let tools = match preferences.tools(&args) {
