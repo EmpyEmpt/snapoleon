@@ -1,5 +1,7 @@
 //! Reading-order text, paragraph breaks and table detection over OCR boxes.
 
+mod code;
+
 use snap_core::RectF;
 
 use crate::{OcrLine, OcrResult};
@@ -30,13 +32,14 @@ impl OcrResult {
     /// detected table is written row by row with tab-separated cells.
     pub fn text(&self) -> String {
         let mut out = String::new();
+        let sokol = self.engine == "sokol";
         for lines in self.panes() {
             let table = detect_table(lines);
             if let Some(cut) = table.as_ref().and_then(|t| t.sidebar) {
-                append_text(&mut out, lines.iter().filter(|l| l.rect.right() <= cut), None);
-                append_text(&mut out, lines.iter().filter(|l| l.rect.x >= cut), table.as_ref());
+                append_text(&mut out, lines.iter().filter(|l| l.rect.right() <= cut), None, sokol);
+                append_text(&mut out, lines.iter().filter(|l| l.rect.x >= cut), table.as_ref(), sokol);
             } else {
-                append_text(&mut out, lines.iter(), table.as_ref());
+                append_text(&mut out, lines.iter(), table.as_ref(), sokol);
             }
         }
         out
@@ -77,11 +80,14 @@ impl OcrResult {
     }
 }
 
-fn append_text<'a>(out: &mut String, lines: impl Iterator<Item = &'a OcrLine> + Clone, table: Option<&Table>) {
+fn append_text<'a>(out: &mut String, lines: impl Iterator<Item = &'a OcrLine> + Clone, table: Option<&Table>, sokol: bool) {
     // The table contains a consecutive range of line centres. Its outer
     // rectangle can also overlap a nearby label that must stay in the text.
     let in_table = |line: &OcrLine| table.is_some_and(|t| t.centers.contains(&line.rect.center().y));
     let h = median(lines.clone().filter(|l| !in_table(l)).map(|l| l.rect.h)).max(1.0);
+    // Sokol reports tight ink boxes. A list can have a large white gap
+    // after every label even when the rows are evenly spaced.
+    let pitch = if sokol { regular_pitch(lines.clone().map(|l| l.rect.center().y), h) } else { None };
     let mut previous: Option<RectF> = None;
     let mut pending = table;
     for line in lines.filter(|l| !l.text.trim().is_empty()) {
@@ -95,9 +101,10 @@ fn append_text<'a>(out: &mut String, lines: impl Iterator<Item = &'a OcrLine> + 
         if let Some(prev) = previous {
             let overlap = prev.bottom().min(cur.bottom()) - prev.y.max(cur.y);
             let same_row = overlap > 0.5 * prev.h.min(cur.h) && cur.x >= prev.right() - 0.5 * h;
+            let paragraph = cur.y - prev.bottom() > PARAGRAPH_GAP * h && pitch.is_none_or(|step| cur.y - prev.bottom() + h > 1.35 * step);
             let sep = if same_row {
                 if cur.x - prev.right() > TAB_GAP * h { "\t" } else { " " }
-            } else if cur.y - prev.bottom() > PARAGRAPH_GAP * h || (cur.x - prev.x > INDENT * h && ends_sentence(out)) {
+            } else if paragraph || (cur.x - prev.x > INDENT * h && ends_sentence(out)) {
                 "\n\n"
             } else {
                 "\n"
@@ -118,6 +125,28 @@ fn append_text<'a>(out: &mut String, lines: impl Iterator<Item = &'a OcrLine> + 
         }
         previous = Some(cur);
     }
+}
+
+/// Typical vertical distance between consecutive rows, if there are enough
+/// repeated steps to distinguish the pitch from a section break.
+fn regular_pitch(centers: impl Iterator<Item = f32>, h: f32) -> Option<f32> {
+    let mut previous = None;
+    let mut steps = Vec::new();
+    for center in centers {
+        if let Some(y) = previous {
+            if center - y < 0.6 * h {
+                continue;
+            }
+            steps.push(center - y);
+        }
+        previous = Some(center);
+    }
+    if steps.len() < 3 {
+        return None;
+    }
+    let pitch = median(steps.iter().copied());
+    let regular = steps.iter().filter(|&&s| (s - pitch).abs() <= 0.18 * pitch).count();
+    (regular >= 3 && regular * 2 > steps.len()).then_some(pitch)
 }
 
 fn ends_sentence(s: &str) -> bool {

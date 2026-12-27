@@ -2,5 +2,5 @@
 image = "Could not prepare the image for Apple Vision."
 flag = "{name} must be true or false."
 query = "Enter a non-empty string to look for in the image."
-format = "Choose text, lines, words, markdown_table or tsv for OCR output."
-query_table = "Text search is available for text, lines and words. Omit query to extract a table."
+format = "Choose text, code, lines, words, markdown_table or tsv for OCR output."
+query_table = "Text search is available for text, lines and words. Omit query to extract code or a table."

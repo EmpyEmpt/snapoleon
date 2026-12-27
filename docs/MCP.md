@@ -187,8 +187,11 @@ for a local file.
 }
 ```
 
+- `"format":"code"` estimates indentation for monospaced text and strips a detected gutter of
+  sequential line numbers. Crop to the editor first. Inspect the text before execution.
+  Use the same `capture_id` with `"format":"lines"` to recover the original readings.
 - `query` matches a case-insensitive substring. Use `"format":"lines"` for multiword labels. Omit
-  `query` for tables. An explicit engine or line mode returns `engine` and `text` for the text
+  `query` for code and tables. An explicit engine or line mode returns `engine` and `text` for the text
   format, preserving empty reads. With no engine override, line mode, query or profile, text
   results use the original plain text response.
 - OCR boxes use the original file or stored frame's full-resolution pixels. The example's

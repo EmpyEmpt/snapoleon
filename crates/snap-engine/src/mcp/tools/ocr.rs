@@ -60,10 +60,10 @@ impl Tools {
         };
         let format: &str = match args.get("format") {
             None => "text",
-            Some(Value::String(f)) if matches!(f.as_str(), "text" | "lines" | "words" | "tsv" | "markdown_table") => f,
+            Some(Value::String(f)) if matches!(f.as_str(), "text" | "code" | "lines" | "words" | "tsv" | "markdown_table") => f,
             _ => return Err(Error::invalid(t("vision.error.format"))),
         };
-        if query.is_some() && matches!(format, "tsv" | "markdown_table") {
+        if query.is_some() && matches!(format, "code" | "tsv" | "markdown_table") {
             return Err(Error::invalid(t("vision.error.query_table")));
         }
 
@@ -94,6 +94,7 @@ impl Tools {
         } else {
             let no_table = || Error::NotFound(t("mcp.error.no_table").into_owned());
             let text = match format {
+                "code" => result.to_code(),
                 "markdown_table" => result.to_markdown_table().ok_or_else(no_table)?,
                 "tsv" => result.to_tsv().ok_or_else(no_table)?,
                 _ => result.text(),

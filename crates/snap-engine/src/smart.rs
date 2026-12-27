@@ -1,8 +1,6 @@
 //! AI-assisted extras: redaction suggestions on top of pattern detection, and titles for file names and links.
 
-use std::sync::Mutex;
-
-use snap_core::{Capture, CaptureId, Result, RgbaImage, settings::RedactKind};
+use snap_core::{Capture, Result, RgbaImage, settings::RedactKind};
 use snap_redact::LineWords;
 
 use crate::{Engine, Hit};
@@ -51,29 +49,18 @@ fn overlap(a: snap_core::RectF, b: snap_core::RectF) -> f32 {
     if smaller <= 0.0 { 0.0 } else { w * h / smaller }
 }
 
-/// The AI title of `cap` when "AI names" is on and the endpoint answers, else `None`. A save followed by an upload of
-/// the same capture asks the model once.
+/// A capture keeps its ID through edits and redaction, so never reuse a previous
+/// title for it. Uploading a fresh saved file already reuses its name.
 pub(crate) fn title(engine: &Engine, img: &RgbaImage, cap: &Capture) -> Option<String> {
-    static LAST: Mutex<Option<(CaptureId, String)>> = Mutex::new(None);
     if !engine.settings().ai.smart_names {
         return None;
-    }
-    if let Some((id, title)) = LAST.lock().ok()?.as_ref()
-        && *id == cap.id
-    {
-        return Some(title.clone());
     }
     let ai = engine.ai();
     if !ai.available() {
         return None;
     }
     match ai.title(Some(img), None, &cap.context) {
-        Ok(title) => {
-            if let Ok(mut last) = LAST.lock() {
-                *last = Some((cap.id.clone(), title.clone()));
-            }
-            Some(title)
-        }
+        Ok(title) => Some(title),
         Err(e) => {
             tracing::warn!("AI title failed, using the template name: {e}");
             None

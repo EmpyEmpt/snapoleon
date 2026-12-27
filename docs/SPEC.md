@@ -243,7 +243,7 @@ size `max(size*scale, 11.0)`, step badge radius `max(r*scale, 9.0)`, and the bas
 pub struct OcrWord { pub text: String, pub rect: RectF, pub confidence: f32 }
 pub struct OcrLine { pub text: String, pub rect: RectF, pub words: Vec<OcrWord> }
 pub struct OcrResult { pub lines: Vec<OcrLine>, pub language: Option<String>, pub engine: String }
-impl OcrResult { pub fn text(&self) -> String; /* paragraphs by vertical gaps */ pub fn to_markdown_table(&self) -> Option<String>;
+impl OcrResult { pub fn text(&self) -> String; pub fn to_code(&self) -> String; pub fn to_markdown_table(&self) -> Option<String>;
                  pub fn to_tsv(&self) -> Option<String>; pub fn is_empty(&self) -> bool; }
 pub enum OcrBackend { Default, Native, Sokol, Auto }
 pub struct OcrOptions { pub fast: bool, pub literal: bool, pub engine: OcrBackend, pub line: bool }

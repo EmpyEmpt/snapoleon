@@ -89,10 +89,29 @@ fn ocr_bytes(result: &OcrResult) -> usize {
     bytes
 }
 
+/// A pending frame reserves the same space it will use after delivery. Its
+/// optional pin duration starts only once the entire reply has been prepared.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retention {
+    Pending(Option<Duration>),
+    Recent,
+    Pinned(Instant),
+}
+
+impl Retention {
+    fn published(now: Instant, ttl: Option<Duration>) -> Self {
+        ttl.map_or(Self::Recent, |duration| Self::Pinned(now + duration))
+    }
+
+    fn pending(self) -> bool {
+        matches!(self, Self::Pending(_))
+    }
+}
+
 struct Entry {
     frame: Arc<Frame>,
     bytes: usize,
-    pinned_until: Option<Instant>,
+    retention: Retention,
     preview: Option<(u32, Arc<Preview>)>,
     ocr: Option<(String, Arc<OcrResult>, usize)>,
 }
@@ -110,7 +129,26 @@ pub(super) struct Pending<'a> {
 }
 
 impl Pending<'_> {
+    fn owns(&self, entry: &Entry) -> bool {
+        self.frames.iter().any(|frame| Arc::ptr_eq(frame, &entry.frame))
+    }
+
     pub(super) fn commit(mut self) {
+        let mut entries = self.store.entries();
+        let now = Instant::now();
+        // Other batches may have finished first. Keep delivery order, including
+        // the newest-first order within this batch, when it becomes evictable.
+        let queue = entries.make_contiguous();
+        let mut next = 0;
+        for i in 0..queue.len() {
+            if let Retention::Pending(ttl) = queue[i].retention
+                && self.owns(&queue[i])
+            {
+                queue[i].retention = Retention::published(now, ttl);
+                queue[next..=i].rotate_right(1);
+                next += 1;
+            }
+        }
         self.frames = &[];
     }
 }
@@ -118,31 +156,38 @@ impl Pending<'_> {
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
         if !self.frames.is_empty() {
-            self.store.entries().retain(|entry| !self.frames.iter().any(|frame| Arc::ptr_eq(frame, &entry.frame)));
+            self.store.entries().retain(|entry| !self.owns(entry));
         }
     }
 }
 
-fn deadline(seconds: Option<u64>) -> Result<Option<Instant>> {
+fn pin_duration(seconds: Option<u64>) -> Result<Option<Duration>> {
     match seconds {
         None => Ok(None),
-        Some(s @ 1..=3600) => Ok(Some(Instant::now() + Duration::from_secs(s))),
+        Some(s @ 1..=3600) => Ok(Some(Duration::from_secs(s))),
         Some(_) => Err(Error::invalid(t("mcp.store.ttl"))),
     }
 }
 
-fn available(entries: &VecDeque<Entry>) -> (usize, usize) {
-    let pins = entries.iter().filter(|e| e.pinned_until.is_some());
-    (MAX_ENTRIES - pins.clone().count(), MAX_BYTES - pins.map(|e| e.bytes).sum::<usize>())
+// Pending unpinned batches reserve recent slots as well as hard capacity.
+fn available(entries: &VecDeque<Entry>) -> (usize, usize, usize) {
+    let (mut slots, mut recent, mut free) = (MAX_ENTRIES, MAX_RECENT, MAX_BYTES);
+    for entry in entries.iter().filter(|e| e.retention != Retention::Recent) {
+        slots -= 1;
+        free -= entry.bytes;
+        if entry.retention == Retention::Pending(None) {
+            recent -= 1;
+        }
+    }
+    (slots, recent.min(slots), free)
 }
 
-// Reserve space for pinned frames first, then the newest unpinned frames, then
+// Reserve pending and pinned frames first, then the newest unpinned frames, then
 // derived data. Only callers that preflighted the protected set may grow it.
 fn trim(entries: &mut VecDeque<Entry>) {
-    let (slots, mut free) = available(entries);
-    let mut recent = MAX_RECENT.min(slots);
+    let (_, mut recent, mut free) = available(entries);
     entries.retain(|entry| {
-        if entry.pinned_until.is_some() {
+        if entry.retention != Retention::Recent {
             return true;
         }
         if recent == 0 || entry.bytes > free {
@@ -175,8 +220,8 @@ impl Store {
         let now = Instant::now();
         let mut expired = false;
         for entry in entries.iter_mut() {
-            if entry.pinned_until.is_some_and(|until| until <= now) {
-                entry.pinned_until = None;
+            if matches!(entry.retention, Retention::Pinned(until) if until <= now) {
+                entry.retention = Retention::Recent;
                 expired = true;
             }
         }
@@ -187,7 +232,7 @@ impl Store {
     }
 
     pub(super) fn get(&self, id: &str) -> Option<Arc<Frame>> {
-        self.entries().iter().find(|e| e.frame.id == id).map(|e| Arc::clone(&e.frame))
+        self.entries().iter().find(|e| !e.retention.pending() && e.frame.id == id).map(|e| Arc::clone(&e.frame))
     }
 
     pub(super) fn put<'a>(&'a self, frame: &'a Arc<Frame>, pin_seconds: Option<u64>) -> Result<Pending<'a>> {
@@ -197,9 +242,9 @@ impl Store {
     /// Reject the whole batch if retaining any new id would displace a pin or another new id.
     pub(super) fn put_many<'a>(&'a self, frames: &'a [Arc<Frame>], pin_seconds: Option<u64>) -> Result<Pending<'a>> {
         let mut entries = self.entries();
-        let pinned_until = deadline(pin_seconds)?;
-        let (slots, mut free) = available(&entries);
-        if (pinned_until.is_none() && frames.len() > MAX_RECENT) || frames.len() > slots {
+        let ttl = pin_duration(pin_seconds)?;
+        let (slots, recent, mut free) = available(&entries);
+        if (ttl.is_none() && frames.len() > recent) || frames.len() > slots {
             return Err(Error::invalid(t("mcp.store.full")));
         }
         let mut batch = Vec::with_capacity(frames.len());
@@ -209,7 +254,7 @@ impl Store {
             }
             let bytes = frame.bytes();
             free = free.checked_sub(bytes).ok_or_else(|| Error::invalid(t("mcp.store.full")))?;
-            batch.push(Entry { frame: Arc::clone(frame), bytes, pinned_until, preview: None, ocr: None });
+            batch.push(Entry { frame: Arc::clone(frame), bytes, retention: Retention::Pending(ttl), preview: None, ocr: None });
         }
         for entry in batch {
             entries.push_front(entry);
@@ -220,12 +265,14 @@ impl Store {
 
     pub(super) fn pin(&self, id: &str, ttl_seconds: Option<u64>) -> Result<Value> {
         let mut entries = self.entries();
-        let until = deadline(ttl_seconds)?;
-        let entry =
-            entries.iter_mut().find(|e| e.frame.id == id).ok_or_else(|| Error::NotFound(tf("mcp.error.unknown_capture", &[("id", id)])))?;
-        entry.pinned_until = until;
+        let ttl = pin_duration(ttl_seconds)?;
+        let entry = entries
+            .iter_mut()
+            .find(|e| !e.retention.pending() && e.frame.id == id)
+            .ok_or_else(|| Error::NotFound(tf("mcp.error.unknown_capture", &[("id", id)])))?;
+        entry.retention = Retention::published(Instant::now(), ttl);
         trim(&mut entries);
-        Ok(json!({ "capture_id": id, "pinned": until.is_some(), "ttl_seconds": ttl_seconds }))
+        Ok(json!({ "capture_id": id, "pinned": ttl.is_some(), "ttl_seconds": ttl_seconds }))
     }
 
     pub(super) fn preview(&self, id: &str, max_side: u32) -> Option<Arc<Preview>> {
@@ -260,6 +307,7 @@ impl Store {
             let (previous, result) = entries.iter().find_map(|other| {
                 let (cached_key, result, _) = other.ocr.as_ref()?;
                 (cached_key == key
+                    && !other.retention.pending()
                     && other.frame.details.get("privacy").is_none()
                     && other.frame.image.dimensions() == entry.frame.image.dimensions())
                 .then_some((&other.frame.image, result))

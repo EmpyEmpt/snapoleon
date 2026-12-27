@@ -79,6 +79,7 @@ format = "Output format (default: from --out, else from settings)"
 out = "Write the video here"
 
 [cli.arg.ocr]
+code = "Estimate indentation and strip a detected line-number gutter. JSON keeps the raw boxes"
 region = "Read a rectangle in image pixels. Boxes keep the original image origin"
 literal = "Skip script and spacing correction in Sokol or language correction in Vision"
 input = 'Image file, or "-" to read the image from stdin'

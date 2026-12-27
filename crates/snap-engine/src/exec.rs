@@ -28,7 +28,16 @@ pub(crate) fn run_file(engine: &Engine, path: &Path, kind: CaptureKind, steps: &
         _ => Error::Io(e),
     })?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-    let image = (kind != CaptureKind::Recording).then(|| snap_image::encode::load(path).ok()).flatten();
+    let image = if kind == CaptureKind::Recording {
+        None
+    } else {
+        match snap_image::encode::load(path) {
+            Ok(image) => Some(image),
+            // File-only mode skips image steps and could upload the original without masking it.
+            Err(e) if redaction_count(steps) != 0 => return Err(e),
+            Err(_) => None,
+        }
+    };
     let still = image.is_some();
     let mut cap = Capture::from_image(kind, image.unwrap_or_else(|| RgbaImage::new(1, 1)));
     cap.context.window_title = name;
@@ -87,6 +96,8 @@ struct Run<'a> {
     /// Defaults for Save steps from the caller (CLI `--out`).
     save_defaults: SaveOptions,
     done: Vec<Done>,
+    /// An incomplete mask must keep partial results out of history, even on an earlier step's error.
+    pending_redactions: usize,
     cancelled: bool,
 }
 
@@ -114,11 +125,15 @@ impl<'a> Run<'a> {
             scratch: None,
             save_defaults: SaveOptions::default(),
             done: Vec::new(),
+            pending_redactions: 0,
             cancelled: false,
         }
     }
 
     fn execute(mut self, steps: &[Step]) -> Result<Outcome> {
+        if !self.file_only {
+            self.pending_redactions = redaction_count(steps);
+        }
         for step in steps {
             if self.cancelled {
                 break;
@@ -134,7 +149,7 @@ impl<'a> Run<'a> {
                         body: error_text(&e),
                         ..Notice::default()
                     });
-                    // What already ran (a saved file, an edited document) still belongs in the library.
+                    // Keep partial work in the library only if all requested masks ran.
                     self.finish();
                     return Err(e);
                 }
@@ -269,13 +284,14 @@ impl<'a> Run<'a> {
 
     fn redact(&mut self, kinds: &[RedactKind], style: Option<RedactStyle>) -> Result<()> {
         self.ui.progress(&t("engine.progress.redacting"), None);
-        let hits = redact::auto_redact(self.engine, &mut self.cap.image, kinds, style).inspect_err(|_| {
-            // Normally finish() records partial work on error. Never persist or index a failed redaction.
-            self.cancelled = true;
-            self.detach_unmasked_outputs();
-        })?;
+        let hits = redact::auto_redact(self.engine, &mut self.cap.image, kinds, style)?;
+        self.pending_redactions -= 1;
         if !hits.is_empty() {
             self.detach_unmasked_outputs();
+            // The original title, URL, paths and other source labels can repeat the
+            // hidden content in names, prompts or history, even after masking the pixels.
+            self.cap.context = Default::default();
+            self.cap.window = None;
             // An editable project embeds its original pixels and assets. Start it again
             // from the masked render so reopening it cannot undo the redaction.
             if self.document.is_some() {
@@ -485,7 +501,8 @@ impl<'a> Run<'a> {
 
     /// Picture for OS notifications: the history thumbnail, or the saved file when it is a format toasts can show.
     fn preview_image(&mut self) -> Option<PathBuf> {
-        if self.file_only {
+        // A notification can otherwise leave an unmasked thumbnail behind if a later step fails.
+        if self.file_only || self.pending_redactions != 0 {
             return None;
         }
         if self.history_enabled() {
@@ -508,6 +525,10 @@ impl<'a> Run<'a> {
     }
 
     fn finish(mut self) -> Outcome {
+        if self.pending_redactions != 0 {
+            self.cancelled = true;
+            self.detach_unmasked_outputs();
+        }
         let mut outcome = Outcome {
             file: self.file.clone(),
             link: self.link.clone(),
@@ -602,6 +623,10 @@ impl<'a> Run<'a> {
             tracing::warn!("cannot start text indexing: {e}");
         }
     }
+}
+
+fn redaction_count(steps: &[Step]) -> usize {
+    steps.iter().filter(|step| matches!(step, Step::AutoRedact { .. })).count()
 }
 
 /// Steps that make no sense for a subject that is not a still image.

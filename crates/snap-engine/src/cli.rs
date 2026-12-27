@@ -181,6 +181,9 @@ pub struct OcrArgs {
     /// Read one tightly cropped line with Sokol.
     #[arg(long, conflicts_with_all = ["markdown", "tsv"])]
     pub line: bool,
+    /// Reconstruct indentation and remove a verified line-number gutter.
+    #[arg(long, conflicts_with_all = ["markdown", "tsv"])]
+    pub code: bool,
     /// Include image loading and recognition times in JSON.
     #[arg(long, conflicts_with_all = ["markdown", "tsv"])]
     pub profile: bool,

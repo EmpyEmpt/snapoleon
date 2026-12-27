@@ -334,9 +334,11 @@ fn ocr_cmd(args: OcrArgs, settings: &Settings) -> Result<i32> {
     let mut result = snap_ocr::recognize_shared(&image, &settings.ocr, options)?;
     crate::pixels::restore_origin(&mut result, args.region);
     let ocr_ms = loaded.elapsed().as_secs_f64() * 1000.;
+    // Keep the original boxes available alongside formatted source in JSON.
+    let text = || if args.code { result.to_code() } else { result.text() };
     if args.json || args.profile {
         let mut value = serde_json::to_value(&result).map_err(|e| Error::Other(e.into()))?;
-        value["text"] = json!(result.text());
+        value["text"] = json!(text());
         if args.profile {
             value["profile"] = json!({
                 "source_ms": (loaded - start).as_secs_f64() * 1000.,
@@ -354,7 +356,7 @@ fn ocr_cmd(args: OcrArgs, settings: &Settings) -> Result<i32> {
         };
         println!("{table}");
     } else {
-        let text = result.text();
+        let text = text();
         if !text.trim().is_empty() {
             println!("{text}");
         }

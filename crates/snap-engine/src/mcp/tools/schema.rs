@@ -383,7 +383,7 @@ fn ocr_image() -> Value {
     fields["privacy"] = privacy::schema();
     fields["profile"] = profile();
     fields["format"] = json!({
-        "type": "string", "enum": ["text", "markdown_table", "tsv", "lines", "words"],
+        "type": "string", "enum": ["text", "code", "markdown_table", "tsv", "lines", "words"],
         "default": "text", "description": t("agent_tools.arg.format"),
     });
     fields["query"] = json!({ "type": "string", "minLength": 1, "description": t("agent_tools.arg.ocr_query") });

@@ -70,6 +70,7 @@ snapoleon ocr panel.png --engine sokol --json
 snapoleon ocr panel.png --region 24,60,320,36 --line --literal --json
 snapoleon ocr panel.png --engine native --json
 snapoleon ocr panel.png --engine auto --profile
+snapoleon ocr editor.png --engine sokol --code
 snapoleon ocr - --line --profile < status-line.png
 ```
 
@@ -91,6 +92,12 @@ Use `--line` only when the image or region contains a single line. It skips page
 selects Sokol even if the desktop uses another engine. Pair it with `--engine auto` to allow a
 fallback. It conflicts with `--engine native`. Omit both `--line` and `--profile` for `--markdown`
 or `--tsv` tables. Word boxes from Sokol are estimates in original image pixels.
+
+Use `--code` for screenshots of monospaced source. Crop to the editor when possible. This
+format estimates indentation, preserves vertical gaps and removes a detected gutter of
+consecutive line numbers. `--code --json` keeps the original unformatted lines and boxes
+alongside the formatted `text`. `--literal` separately controls character correction.
+Review the result before executing any code or command.
 
 `--profile` implies JSON. Inside `profile`, `source_ms` covers reading and decoding the image.
 `ocr_ms` includes recognition and any first-use model setup. `total_ms` covers both and result
@@ -254,7 +261,7 @@ retention and cancellation. The tools observe the desktop without sending clicks
 | `inspect_window` | Find accessible controls by `role` or `query` on macOS and Windows. |
 | `get_capture`, `pin_capture` | Retrieve a session or library image by `id`, or protect a session capture from eviction. |
 | `diff_captures` | Compare `before_id` and `after_id` without taking another screenshot. |
-| `ocr_image` | Read a `path` or `capture_id` as `text`, `markdown_table`, `tsv`, `lines` or `words`. |
+| `ocr_image` | Read a `path` or `capture_id` as `text`, `code`, `markdown_table`, `tsv`, `lines` or `words`. |
 | `decode_codes` | Read QR codes and barcodes from a `path` or `capture_id`. |
 | `search_history` | Search the library by `query` with `limit` from 1 to 50 (default 10). |
 | `profile` | Inspect the previous reply's serialized size and server-side delivery times. |
