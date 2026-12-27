@@ -84,6 +84,8 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.snap-annotate]
 opt-level = 3
+[profile.release.package.sokol-ocr]
+opt-level = 3
 [profile.release.package.snap-ocr]
 opt-level = 3
 [profile.release.package.snap-record]

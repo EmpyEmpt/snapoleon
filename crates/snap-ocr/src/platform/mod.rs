@@ -7,6 +7,8 @@ pub(crate) use windows::{languages, recognize, status};
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(target_os = "macos", feature = "sokol"))]
+pub(crate) use macos::sokol;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{languages, recognize, status};
 

@@ -2,7 +2,7 @@
 
 use egui::Ui;
 use snap_core::{
-    settings::{AiSettings, OcrEngine, OcrSettings, TranslateProvider, TranslateSettings},
+    settings::{AiSettings, OcrEngine, OcrSettings, SokolMode, TranslateProvider, TranslateSettings},
     tf,
 };
 use snap_ui::{Tone, icon, space, text, widgets};
@@ -95,13 +95,52 @@ pub fn show(ui: &mut Ui, rc: &mut Rows, st: &mut State, cx: &mut ViewCx, set: &m
     ai(ui, rc, st, cx, &mut set.ai);
 }
 
+fn engine_label(engine: OcrEngine) -> String {
+    s(match engine {
+        OcrEngine::Auto => "text_ai.engine.auto",
+        OcrEngine::Native => "text_ai.engine.native",
+        OcrEngine::Tesseract => "text_ai.engine.tesseract",
+        OcrEngine::Ocrs => "text_ai.engine.ocrs",
+    })
+}
+
+fn ocr_choice(ui: &mut Ui, rc: &mut Rows, o: &mut OcrSettings) -> SokolMode {
+    // One menu, two saved preferences. Picking Sokol keeps the user's regular engine intact.
+    let standard = |engine| ((SokolMode::Off, engine), engine_label(engine));
+    let mut engines = vec![standard(OcrEngine::Auto)];
+    let mut mode = SokolMode::Off;
+    if snap_ocr::sokol_compiled() {
+        mode = o.sokol_mode;
+        engines.push(((SokolMode::Auto, o.engine), s("text_ai.engine.sokol_auto")));
+        engines.push(((SokolMode::Only, o.engine), s("text_ai.engine.sokol")));
+    }
+    engines.extend([standard(OcrEngine::Native), standard(OcrEngine::Tesseract), standard(OcrEngine::Ocrs)]);
+    let desc = match mode {
+        SokolMode::Off if snap_ocr::sokol_compiled() => s("text_ai.ocr_engine.with_sokol"),
+        SokolMode::Off => s("text_ai.ocr_engine.desc"),
+        SokolMode::Auto if !snap_ocr::sokol_supports_languages(&o.languages) => {
+            tf("settings.text_ai.ocr_engine.sokol_vision", &[("engine", &engine_label(o.engine))])
+        }
+        SokolMode::Auto => tf("settings.text_ai.ocr_engine.sokol_auto", &[("engine", &engine_label(o.engine))]),
+        SokolMode::Only => tf("settings.text_ai.ocr_engine.sokol_only", &[("engine", &engine_label(o.engine))]),
+    };
+    let mut choice = (mode, o.engine);
+    rc.row_raw(ui, false, &s("text_ai.ocr_engine.label"), &desc, |ui| {
+        ui.spacing_mut().combo_width = kit::CHOICE_WIDTH;
+        if kit::dd(ui, "text_ai.ocr_engine", &mut choice, &engines).changed() {
+            (o.sokol_mode, o.engine) = choice;
+            snap_ocr::prewarm(o);
+        }
+    });
+    choice.0
+}
+
+// A saved "en-US" must be visible and removable through the "en" chip that represents it.
+fn chip_covers(chip: &str, tag: &str) -> bool {
+    chip.eq_ignore_ascii_case(tag) || tag.split_once(['-', '_']).is_some_and(|(primary, _)| chip.eq_ignore_ascii_case(primary))
+}
+
 fn ocr(ui: &mut Ui, rc: &mut Rows, st: &mut State, cx: &mut ViewCx, o: &mut OcrSettings) {
-    let engines = opts(&[
-        (OcrEngine::Auto, "settings.text_ai.engine.auto"),
-        (OcrEngine::Native, "settings.text_ai.engine.native"),
-        (OcrEngine::Tesseract, "settings.text_ai.engine.tesseract"),
-        (OcrEngine::Ocrs, "settings.text_ai.engine.ocrs"),
-    ]);
     let statuses: Option<Vec<(OcrEngine, bool, String)>> =
         rc.env.probe.as_ref().map(|p| p.ocr.iter().map(|e| (e.engine, e.available, e.note.clone())).collect());
     let tesseract_langs: Vec<String> = rc.env.probe.as_ref().map(|p| p.ocr_tesseract_langs.clone()).unwrap_or_default();
@@ -109,39 +148,47 @@ fn ocr(ui: &mut Ui, rc: &mut Rows, st: &mut State, cx: &mut ViewCx, o: &mut OcrS
         LANGUAGES.iter().map(|(code, name)| ((*code).to_owned(), format!("{name} ({code})"))).collect();
     let extra = rc.env.probe.iter().flat_map(|p| p.ocr_native_langs.iter()).chain(o.languages.iter());
     for code in extra {
-        // "en-US" from the system is already covered by the "en" chip.
-        let primary = code.split(['-', '_']).next().unwrap_or(code);
-        if !languages.iter().any(|(c, _)| c.eq_ignore_ascii_case(code) || c.eq_ignore_ascii_case(primary)) {
+        if !languages.iter().any(|(chip, _)| chip_covers(chip, code)) {
             languages.push((code.clone(), language_label(code)));
         }
     }
 
     rc.section(ui, &s("text_ai.section.ocr"), |ui, rc| {
-        rc.choice(ui, "text_ai.ocr_engine", &mut o.engine, &engines);
-        rc.stacked(ui, false, "text_ai.ocr_languages", |ui| {
-            wrap(ui, |ui| {
-                for (code, label) in &languages {
-                    let on = o.languages.iter().any(|c| c.eq_ignore_ascii_case(code));
-                    if widgets::chip(ui, label, on).clicked() {
-                        if on {
-                            o.languages.retain(|c| !c.eq_ignore_ascii_case(code));
-                        } else {
-                            o.languages.push(code.clone());
+        let mode = ocr_choice(ui, rc, o);
+        let uses_tesseract = mode == SokolMode::Off && matches!(o.engine, OcrEngine::Tesseract | OcrEngine::Auto);
+        if mode == SokolMode::Only {
+            rc.row_raw(ui, false, &s("text_ai.ocr_languages.label"), "", |ui| {
+                ui.label(s("text_ai.ocr_languages.sokol"));
+            });
+        } else {
+            rc.stacked(ui, false, "text_ai.ocr_languages", |ui| {
+                wrap(ui, |ui| {
+                    for (code, label) in &languages {
+                        let on = o.languages.iter().any(|tag| chip_covers(code, tag));
+                        if widgets::chip(ui, label, on).clicked() {
+                            if on {
+                                o.languages.retain(|tag| !chip_covers(code, tag));
+                            } else {
+                                o.languages.push(code.clone());
+                            }
+                            snap_ocr::prewarm(o);
                         }
                     }
+                });
+                if o.languages.is_empty() {
+                    kit::note(ui, &s("text_ai.ocr_languages.system"));
+                }
+                if uses_tesseract && !tesseract_langs.is_empty() {
+                    kit::note(ui, &tf("settings.text_ai.tesseract_installed", &[("langs", &tesseract_langs.join(", "))]));
                 }
             });
-            if o.languages.is_empty() {
-                kit::note(ui, &s("text_ai.ocr_languages.system"));
-            }
-            if !tesseract_langs.is_empty() && matches!(o.engine, OcrEngine::Tesseract | OcrEngine::Auto) {
-                kit::note(ui, &tf("settings.text_ai.tesseract_installed", &[("langs", &tesseract_langs.join(", "))]));
-            }
-        });
-        let hint = s("text_ai.tesseract_hint");
-        rc.row(ui, "text_ai.tesseract_path", |ui| {
-            kit::path_field(ui, cx, &mut o.tesseract_path, &hint, Pick::TesseractPath, 320.0);
-        });
+        }
+        if mode == SokolMode::Off {
+            let hint = s("text_ai.tesseract_hint");
+            rc.row(ui, "text_ai.tesseract_path", |ui| {
+                kit::path_field(ui, cx, &mut o.tesseract_path, &hint, Pick::TesseractPath, 320.0);
+            });
+        }
         rc.stacked(ui, false, "text_ai.engines", |ui| match &statuses {
             None => {
                 ui.horizontal(|ui| {
@@ -150,15 +197,21 @@ fn ocr(ui: &mut Ui, rc: &mut Rows, st: &mut State, cx: &mut ViewCx, o: &mut OcrS
                 });
             }
             Some(list) => {
+                if snap_ocr::sokol_compiled() {
+                    ui.horizontal(|ui| {
+                        ui.label(text::body_strong(s("text_ai.engine.sokol")));
+                        // Checking the active device never forces the model to load on the UI thread.
+                        if snap_ocr::sokol_device().is_some() {
+                            widgets::badge(ui, &s("text_ai.available"), Tone::Success);
+                        } else {
+                            widgets::badge(ui, &s("text_ai.sokol_included"), Tone::Neutral);
+                        }
+                    });
+                    ui.add_space(space::XS);
+                }
                 for (engine, available, note) in list {
                     ui.horizontal(|ui| {
-                        let key = match engine {
-                            OcrEngine::Native => "native",
-                            OcrEngine::Tesseract => "tesseract",
-                            OcrEngine::Ocrs => "ocrs",
-                            OcrEngine::Auto => "auto",
-                        };
-                        ui.label(text::body_strong(s(&format!("text_ai.engine.{key}"))));
+                        ui.label(text::body_strong(engine_label(*engine)));
                         let (label, tone) =
                             if *available { (s("text_ai.available"), Tone::Success) } else { (s("text_ai.unavailable"), Tone::Warning) };
                         widgets::badge(ui, &label, tone);

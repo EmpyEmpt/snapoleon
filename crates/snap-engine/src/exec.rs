@@ -144,12 +144,32 @@ impl<'a> Run<'a> {
         Ok(self.finish())
     }
 
-    /// The image changed: whatever was derived from the old pixels is stale.
+    /// Even a resize or a new frame invalidates exact copies and the search index.
     fn touch(&mut self) {
         self.file_fresh = false;
         self.source_file = false;
         self.ocr_text = None;
         self.thumb = None;
+    }
+
+    /// A mask or crop can hide content that would otherwise survive in a translation,
+    /// command argument, history entry or returned result.
+    fn discard_image_text(&mut self) {
+        self.ocr_text = None;
+        self.text = None;
+        self.codes.clear();
+        self.alt_text = None;
+    }
+
+    /// Earlier files and uploads still exist, but opening them from a masked result
+    /// would reveal the original. Only later Save and Upload steps can supply replacements.
+    fn detach_unmasked_outputs(&mut self) {
+        self.touch();
+        self.discard_image_text();
+        self.file = None;
+        self.file_bytes = 0;
+        self.link = None;
+        self.done.retain(|d| matches!(d, Done::Redacted(_)));
     }
 
     fn step(&mut self, step: &Step) -> Result<()> {
@@ -234,6 +254,11 @@ impl<'a> Run<'a> {
         match self.ui.annotate(&self.cap)? {
             None => self.cancelled = true,
             Some(Annotated { image, document }) => {
+                // Headless annotation passes the image through unchanged.
+                let has_results = self.text.is_some() || !self.codes.is_empty() || self.alt_text.is_some();
+                if has_results && image != self.cap.image {
+                    self.discard_image_text();
+                }
                 self.cap.image = image;
                 self.document = document;
                 self.touch();
@@ -244,9 +269,18 @@ impl<'a> Run<'a> {
 
     fn redact(&mut self, kinds: &[RedactKind], style: Option<RedactStyle>) -> Result<()> {
         self.ui.progress(&t("engine.progress.redacting"), None);
-        let hits = redact::auto_redact(self.engine, &mut self.cap.image, kinds, style)?;
+        let hits = redact::auto_redact(self.engine, &mut self.cap.image, kinds, style).inspect_err(|_| {
+            // Normally finish() records partial work on error. Never persist or index a failed redaction.
+            self.cancelled = true;
+            self.detach_unmasked_outputs();
+        })?;
         if !hits.is_empty() {
-            self.touch();
+            self.detach_unmasked_outputs();
+            // An editable project embeds its original pixels and assets. Start it again
+            // from the masked render so reopening it cannot undo the redaction.
+            if self.document.is_some() {
+                self.document = Some(Document::from_capture(&self.cap));
+            }
             self.done.push(Done::Redacted(hits.len()));
         }
         Ok(())

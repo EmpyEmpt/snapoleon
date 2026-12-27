@@ -17,8 +17,7 @@ impl Engine {
     pub fn find_redactions_smart(&self, img: &RgbaImage, kinds: &[RedactKind]) -> Result<Vec<Hit>> {
         let settings = self.settings();
         let kinds = if kinds.is_empty() { &settings.privacy.redact_kinds[..] } else { kinds };
-        let lines: Vec<LineWords> = self
-            .ocr(img)?
+        let lines: Vec<LineWords> = snap_ocr::recognize_private(img, &settings.ocr)?
             .lines
             .into_iter()
             .map(|line| LineWords { words: line.words.into_iter().map(|w| (w.text, w.rect)).collect() })

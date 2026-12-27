@@ -4,6 +4,67 @@ Snapoleon needs macOS 14 Sonoma or newer, on Apple Silicon or Intel. This page i
 get a build that macOS treats as a real app, how to reset its privacy permissions, and how to look at the UI from a
 script or an agent. Users read [INSTALL.md](INSTALL.md).
 
+## Private Sokol build
+
+This branch enables the `sokol` feature of `snap-ocr` by default. Keep the matching private
+`sokol-ocr` checkout beside the Snapoleon workspace. Cargo resolves this path dependency even
+when preparing a build for another platform. The Snapoleon adapter runs only on macOS.
+
+Both trees are available from the private repository. Use a fresh directory.
+
+```sh
+git clone --single-branch -b main https://github.com/EmpyEmpt/sokol-ocr.git sokol-ocr
+git clone --single-branch -b private/sokol-ocr https://github.com/EmpyEmpt/sokol-ocr.git snapoleon
+./sokol-ocr/tools/package-macos.sh snapoleon
+```
+
+The universal archive lands in `sokol-ocr/build`. It shares the standard application's
+identifier and preferences. The build script leaves the installed app and its permissions alone.
+Run the bundled `Contents/MacOS/snapoleon` directly for CLI and MCP preview work.
+
+```text
+snapoleon/Cargo.toml
+sokol-ocr/Cargo.toml
+sokol-ocr/training/alphabet.json
+sokol-ocr/models/probe.u8
+sokol-ocr/models/sokol.bin
+sokol-ocr/models/sokol.mlpackage/
+```
+
+Use the complete sibling checkout, including its native sources and model assets. The two sets
+of weights and the alphabet must match. The [bundle command](#build-run-install) embeds the
+model. An installed copy needs neither the sibling tree nor a separate `sokol` executable.
+Snapoleon still requires **macOS 14 Sonoma or newer**. The standalone engine targets macOS 12.
+
+### Desktop OCR settings
+
+Open **Settings > Text and AI > Text recognition > Recognition engine**.
+
+| Choice | How it reads text on this Mac |
+|---|---|
+| **Automatic** | The default. Try Vision, then Tesseract and the built-in engine on failure. |
+| **Sokol OCR** | Use only the bundled English and Russian model. The language row shows its fixed pair. |
+| **Sokol + Vision** | Use Sokol when the preferred languages are all English or Russian. Vision handles other preferences, empty or uncertain results, and errors. |
+| **System engine**, **Tesseract**, **Built-in** | Choose a specific regular engine and turn off Sokol. |
+
+Choosing a Sokol mode preserves the previous regular engine for automatic redaction. **Sokol OCR**
+also preserves the saved language choices while hiding the selectors. Under **Engines on this computer**,
+**Included** means this build contains Sokol. **Available** means the model loaded in this app
+process. See [per-request overrides](CLI.md#choosing-an-ocr-engine) for the CLI and MCP.
+
+### After an upgrade
+
+For a fixed English and Russian recognizer, use **Sokol OCR** or `--engine sokol`. The app carries
+its own model weights. A macOS update can still change device selection, invalidate a compiled
+Core ML cache, or alter how an app draws text. Sokol's automatic device selection can recover to
+its CPU backend if acceleration fails. The recognizer remains Sokol.
+
+Keep a representative PNG from before the update. Compare the same pixels, text, reading order and
+boxes with the [profiled CLI](CLI.md#choosing-an-ocr-engine). Record the model revision and
+`profile.active_device` alongside the OS build. For an independent check using the embedded CPU
+implementation, run `SOKOL_DEVICE=cpu snapoleon ocr panel.png --engine sokol --profile`.
+The override applies to that process. Verify a fresh capture separately to catch rendering changes.
+
 ## Why a plain `cargo run` is not enough
 
 macOS decides privacy questions (Screen Recording, Accessibility, Input Monitoring, Microphone) per app, and it
@@ -86,11 +147,13 @@ and grant it again.
 
 ## Command line and MCP from a terminal
 
-Headless commands (`snapoleon capture --region ...`, `snapoleon mcp`) run in the terminal's process, so on their
-own they would capture with the terminal's permission. When this process may not read the screen, they hand the grab
-to the running app over IPC (`Request::Grab`), starting it in the background first when it is not running and
-the command runs from inside the bundle. A GUI start from a terminal (`snapoleon`, `snapoleon capture --pipeline
-...`) relaunches through LaunchServices. Details: [CLI.md](CLI.md#macos).
+OCR of an existing file needs no Screen Recording permission. For screenshots, macOS checks the
+app that started the CLI or MCP server. Without a grant, a CLI capture can start the bundled app in
+the background and relay the grab. MCP can relay a snapshot through an already running app.
+[Live streams](MCP.md#live-frames-and-permissions) require the host's own grant.
+
+An installation leaves running MCP servers in place. Reconnect the client to load the new executable
+and saved OCR preferences. Check `tools/list` for `engine` and `line` on `ocr_image`.
 
 Put a `snapoleon` command on your PATH with `snapoleon install-cli` (or Settings > Advanced > Command line tool). It
 writes a two-line script that `exec`s the binary inside the bundle. Do not symlink the executable: a symlinked binary

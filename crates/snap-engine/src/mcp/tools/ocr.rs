@@ -7,50 +7,51 @@ use snap_ocr::{OcrLine, OcrOptions, OcrResult};
 
 use super::*;
 
+pub(super) fn options(args: &Value) -> Result<OcrOptions> {
+    let engine = args.get("engine").map(|_| required(args, "engine")).transpose()?;
+    OcrOptions {
+        engine: crate::ocr_backend(engine)?,
+        line: flag(args, "line", false)?,
+        fast: flag(args, "fast", false)?,
+        literal: flag(args, "literal", false)?,
+    }
+    .validated()
+}
+
 pub(super) fn ocr_key(region: Option<Rect>, settings: &snap_core::settings::OcrSettings, options: OcrOptions) -> String {
     format!("{region:?}:{settings:?}:{options:?}")
 }
 
+pub(super) struct Recognition {
+    pub(super) result: Arc<OcrResult>,
+    pub(super) cache_hit: bool,
+    pub(super) incremental: Option<Value>,
+}
+
 impl Tools {
-    /// Results always refer to the full-resolution source, including when Vision ran on a smaller region.
-    pub(super) fn recognize(&self, frame: &Frame, region: Option<Rect>, options: OcrOptions) -> Result<(Arc<OcrResult>, bool)> {
+    /// Results always refer to the full-resolution source, including when OCR ran on a smaller region.
+    pub(super) fn recognize(&self, frame: &Frame, region: Option<Rect>, options: OcrOptions) -> Result<Recognition> {
         let settings = self.engine.settings().ocr;
         let key = ocr_key(region, &settings, options);
         if let Some(result) = self.store.ocr(&frame.id, &key) {
-            return Ok((result, true));
+            return Ok(Recognition { result, cache_hit: true, incremental: None });
         }
 
         let image = match region {
             Some(rect) => Arc::new(render::crop(&frame.image, rect)?),
             None => Arc::clone(&frame.image),
         };
-        let mut result = snap_ocr::recognize_shared(&image, &settings, options)?;
-        if let Some(rect) = region {
-            let shift = |r: &mut RectF| {
-                r.x += rect.x as f32;
-                r.y += rect.y as f32;
-            };
-            for line in &mut result.lines {
-                shift(&mut line.rect);
-                for word in &mut line.words {
-                    shift(&mut word.rect);
-                }
-            }
-        }
+        let (mut result, incremental) = self.recognize_frame(frame, region, &image, &settings, options)?;
+        crate::pixels::restore_origin(&mut result, region);
         let result = Arc::new(result);
         self.store.cache_ocr(&frame.id, key, Arc::clone(&result));
-        Ok((result, false))
+        Ok(Recognition { result, cache_hit: false, incremental })
     }
 
     pub(super) fn ocr_image(&self, args: &Value) -> Result<Output> {
         let start = Instant::now();
-        let flag = |name: &str| match args.get(name) {
-            None => Ok(false),
-            Some(Value::Bool(v)) => Ok(*v),
-            Some(_) => Err(Error::invalid(tf("vision.error.flag", &[("name", name)]))),
-        };
-        let options = OcrOptions { fast: flag("fast")?, literal: flag("literal")? };
-        let profile = flag("profile")?;
+        let options = options(args)?;
+        let profile = flag(args, "profile", false)?;
         let region = render::region(args)?;
         let query = match args.get("query") {
             None => None,
@@ -70,11 +71,13 @@ impl Tools {
         let frame = self.source(args)?;
         let source_ms = source.elapsed().as_secs_f64() * 1000.0;
         let ocr = Instant::now();
-        let (result, cache_hit) = self.recognize(&frame, region, options)?;
+        let Recognition { result, cache_hit, incremental } = self.recognize(&frame, region, options)?;
         let ocr_ms = ocr.elapsed().as_secs_f64() * 1000.0;
 
         let mut data = json!({ "engine": result.engine });
         if query.is_some() || matches!(format, "lines" | "words") {
+            // Region offsets were added to every hit before caching.
+            data["coordinates"] = frame.coordinates(Rect::new(0, 0, frame.image.width(), frame.image.height()), None);
             let needle = query.map(str::to_lowercase);
             let matches = |s: &str| needle.as_ref().is_none_or(|q| s.to_lowercase().contains(q));
             if let Some(query) = query {
@@ -95,8 +98,11 @@ impl Tools {
                 "tsv" => result.to_tsv().ok_or_else(no_table)?,
                 _ => result.text(),
             };
-            let text = if text.trim().is_empty() { t("mcp.ocr.no_text").into_owned() } else { text };
-            if !profile {
+            // Keep the original text-only reply for older callers. Explicit engine
+            // requests need the engine name and the exact result, even if empty.
+            let legacy = args.get("engine").is_none() && !options.line;
+            let text = if legacy && text.trim().is_empty() { t("mcp.ocr.no_text").into_owned() } else { text };
+            if legacy && !profile {
                 return Ok(Output::text(text));
             }
             data["text"] = Value::String(text);
@@ -106,6 +112,12 @@ impl Tools {
                 "source_ms": source_ms, "ocr_ms": ocr_ms, "cache_hit": cache_hit,
                 "total_ms": start.elapsed().as_secs_f64() * 1000.0,
             });
+            if !cache_hit {
+                crate::profile_ocr_device(&mut data["profile"], &result);
+            }
+            if let Some(stats) = incremental {
+                data["profile"]["incremental"] = stats;
+            }
         }
         Ok(Output::data(data))
     }

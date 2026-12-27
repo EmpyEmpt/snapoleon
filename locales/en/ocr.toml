@@ -14,6 +14,12 @@ ocrs_ready = "Models downloaded"
 ocrs_download = "Models (about 12 MB) are downloaded on first use"
 
 [ocr.error]
+engine = "Choose auto, native or sokol for OCR."
+sokol_disabled = "Sokol OCR needs a macOS build with the sokol feature enabled."
+sokol_line = "Single-line mode requires Sokol OCR. Choose sokol or auto."
+sokol = "Sokol OCR failed. {details}"
+unused_options = "Use engine and line with text output or a watch condition that reads text."
+line_table = "Omit line to extract a table."
 no_language = "No OCR language is installed. Open Settings > Time & language > Language & region, add a language and make sure its \"Optical character recognition\" feature is installed."
 no_engine = "No OCR engine could read the image. {details}"
 too_large = "The image is too large for the OCR engine (limit {max} px per side)."

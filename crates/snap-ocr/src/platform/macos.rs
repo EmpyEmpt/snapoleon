@@ -1,6 +1,8 @@
 //! Apple Vision `VNRecognizeTextRequest`.
 
 mod separators;
+#[cfg(feature = "sokol")]
+pub(crate) mod sokol;
 
 use std::{
     ffi::c_void,

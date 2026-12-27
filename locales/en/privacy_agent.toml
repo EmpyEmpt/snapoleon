@@ -1,8 +1,9 @@
 [mcp.privacy]
 description = "Opt in to opaque black masking before saving, cropping or returning the image. Set auto to true, supply masks, or both."
-auto = "Use local OCR to cover lines with likely secrets or data selected in Privacy settings. Detection can miss text. Use masks for known sensitive areas."
+auto = "Scan with the regular local OCR engine even when Sokol is selected. Cover lines with likely secrets or data selected in Privacy settings. Detection can miss text. Use masks for known sensitive areas."
 masks = "Rectangles in full-resolution source pixels from the top left, before any crop or resizing. Each needs x, y, w, h (width and height also accepted) and must fit inside the image."
 invalid = "Set privacy.auto to true or supply nonempty privacy.masks with integer x, y and positive w, h."
 bounds = "A privacy mask extends outside the full-resolution source image. Check its coordinates and dimensions."
+mapping_changed = "The window size or scale changed during the watch. Check the mask positions and start a new watch."
 failed = "Snapoleon could not scan or locate sensitive text. No image was returned."
 hidden = "[redacted]"

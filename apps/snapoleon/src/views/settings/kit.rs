@@ -315,7 +315,7 @@ impl Rows<'_> {
 }
 
 /// The width short dropdowns in setting rows share.
-const CHOICE_WIDTH: f32 = 180.0;
+pub(super) const CHOICE_WIDTH: f32 = 180.0;
 
 /// `want`, or less when the row has less room: a field never pushes past the card edge or over its label.
 fn fit_width(ui: &Ui, want: f32) -> f32 {

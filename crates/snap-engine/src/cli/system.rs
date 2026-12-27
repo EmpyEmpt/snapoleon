@@ -92,6 +92,7 @@ fn report() -> Value {
         "signature": signature,
         "host_app": host_app,
         "portable": paths::is_portable(),
+        "ocr": { "sokol_compiled": snap_ocr::sokol_compiled(), "model_step": snap_ocr::sokol_model_step() },
         "on_path": on_path(),
         "paths": {
             "settings": paths::settings_file(),
@@ -117,6 +118,10 @@ fn print_report(r: &Value) {
     }
     rows.push((t("cli.doctor.on_path").into_owned(), r["on_path"].as_str().map_or_else(|| t("cli.doctor.no").into_owned(), str::to_owned)));
     rows.push((t("cli.doctor.portable").into_owned(), yes_no(&r["portable"]).into_owned()));
+    rows.push((t("cli.doctor.sokol_compiled").into_owned(), yes_no(&r["ocr"]["sokol_compiled"]).into_owned()));
+    if let Some(step) = r["ocr"]["model_step"].as_str() {
+        rows.push((t("cli.doctor.sokol_model").into_owned(), step.to_owned()));
+    }
     for key in ["settings", "data", "history", "log"] {
         rows.push((t(&format!("cli.doctor.path.{key}")).into_owned(), text(&r["paths"][key]).to_owned()));
     }

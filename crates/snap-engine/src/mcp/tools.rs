@@ -60,7 +60,7 @@ impl Output {
 
 pub(super) struct Tools {
     engine: Engine,
-    store: Store,
+    store: Arc<Store>,
     streams: live::Streams,
     // Advisory flag for list_windows only. Never used to authorize a capture.
     permission_hint: parking_lot::Mutex<Option<(Instant, bool)>>,
@@ -113,8 +113,23 @@ fn baseline(args: &Value) -> Result<Option<&str>> {
 }
 impl Tools {
     pub(super) fn new(engine: Engine) -> Self {
-        Self { engine, store: Store::default(), streams: live::Streams::default(), permission_hint: Default::default() }
+        Self { engine, store: Arc::default(), streams: live::Streams::default(), permission_hint: Default::default() }
     }
+
+    // Keep pins and live streams on the connection. Their OCR caches already compare
+    // the complete OCR settings, and masked views never reuse unmasked recognition.
+    pub(super) fn with_preferences(&self, mut fresh: snap_core::Settings) -> Option<Self> {
+        snap_core::policy::Policy::load().apply(&mut fresh);
+        let mut settings = self.engine.settings();
+        if settings.ocr == fresh.ocr && settings.privacy == fresh.privacy {
+            return None;
+        }
+        settings.ocr = fresh.ocr;
+        settings.privacy = fresh.privacy;
+        let engine = Engine::with_parts(settings, self.engine.secrets(), self.engine.history());
+        Some(Self { engine, store: Arc::clone(&self.store), streams: self.streams.clone(), permission_hint: Default::default() })
+    }
+
     pub(super) fn call(&self, name: &str, args: &Value, cancelled: &AtomicBool) -> Result<Output> {
         if !args.is_object() {
             return Err(invalid("arguments"));
@@ -171,7 +186,7 @@ impl Tools {
         let frame = match (args.get("path"), args.get("capture_id")) {
             (Some(_), None) => {
                 let img = snap_image::encode::load(Path::new(required(args, "path")?))?;
-                Arc::new(Frame::new(CaptureId::new().0, Arc::new(img), None, None, 1., json!({})))
+                Arc::new(Frame::new(CaptureId::new().0, Arc::new(img), None, None, 1., Default::default(), json!({})))
             }
             (None, Some(_)) => self.lookup(required(args, "capture_id")?)?,
             _ => return Err(Error::invalid(t("mcp.error.needs_source"))),
@@ -197,7 +212,9 @@ impl Tools {
                 details[key] = value.clone();
             }
         }
-        Ok(Arc::new(Frame::new(CaptureId::new().0, Arc::new(img), frame.screen_rect, window, frame.scale, details)))
+        // A mask changes pixels but retains the original display mapping, even
+        // if the desktop has since been rearranged.
+        Ok(Arc::new(Frame::new(CaptureId::new().0, Arc::new(img), frame.screen_rect, window, frame.scale, frame.layout.clone(), details)))
     }
 
     fn lookup(&self, id: &str) -> Result<Arc<Frame>> {
@@ -214,7 +231,7 @@ impl Tools {
             }
         };
         let (image, density) = snap_image::encode::load_with_scale(&file)?;
-        Ok(Arc::new(Frame::new(id.to_owned(), Arc::new(image), None, None, density.unwrap_or(1.), details)))
+        Ok(Arc::new(Frame::new(id.to_owned(), Arc::new(image), None, None, density.unwrap_or(1.), Default::default(), details)))
     }
 
     fn history_entry(&self, id: &str) -> Result<snap_history::Entry> {

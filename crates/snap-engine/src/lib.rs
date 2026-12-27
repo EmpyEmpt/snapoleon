@@ -38,6 +38,7 @@ pub mod steps;
 mod capture;
 mod exec;
 mod meta;
+mod pixels;
 mod platform;
 mod recording;
 mod redact;
@@ -49,6 +50,34 @@ pub use remote::{LinkAccess, ServerEvent};
 pub use scroll::stitch_scroll;
 mod share;
 mod smart;
+
+// Keep CLI help, MCP discovery and both request paths in sync. Omitting the engine
+// preserves the saved selection, which can differ from an explicit auto request.
+const OCR_ENGINES: [&str; 3] = ["auto", "native", "sokol"];
+
+fn ocr_backend(name: Option<&str>) -> Result<snap_ocr::OcrBackend> {
+    use snap_ocr::OcrBackend;
+    match name {
+        None => Ok(OcrBackend::default()),
+        Some("auto") => Ok(OcrBackend::Auto),
+        Some("native") => Ok(OcrBackend::Native),
+        Some("sokol") => Ok(OcrBackend::Sokol),
+        Some(_) => Err(snap_core::Error::invalid(snap_core::t("ocr.error.engine"))),
+    }
+}
+
+// Read the backend after recognition since a prediction can switch Sokol to CPU.
+// This reports the active backend, even if an unchanged frame needed no inference.
+fn profile_ocr_device(profile: &mut serde_json::Value, result: &OcrResult) {
+    if result.engine == "sokol"
+        && let Some(device) = snap_ocr::sokol_device()
+    {
+        profile["active_device"] = device.into();
+        if let Some(step) = snap_ocr::sokol_model_step() {
+            profile["model_step"] = step.into();
+        }
+    }
+}
 
 /// A non-interactive capture.
 #[derive(Debug, Clone, PartialEq)]

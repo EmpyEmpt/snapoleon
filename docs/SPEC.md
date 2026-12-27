@@ -36,7 +36,7 @@ history).
 | `snap-capture` | monitors/windows/elements, screen/window/region capture, HDR tone-map, frozen snapshots |
 | `snap-image` | pure image ops: readable downscale, pixelate/blur/solid, beautify, combine, stitch, diff, encode/decode, target-size export, color formats |
 | `snap-annotate` | non-destructive annotation document, tiny-skia rasterizer, hit-testing, undo, `.snap` project files |
-| `snap-ocr` | OCR (Windows.Media.Ocr, Apple Vision, tesseract CLI, `ocrs` fallback), tables/markdown, QR/barcode decode + QR encode |
+| `snap-ocr` | OCR (Windows.Media.Ocr, Apple Vision, private Sokol adapter, Tesseract, `ocrs`), tables/markdown, QR/barcode decode + QR encode |
 | `snap-redact` | PII/secret detection with checksums, mapping to word boxes |
 | `snap-upload` | destinations, OAuth, ShareX `.sxcu` import, shorteners, link formatting, team-server client |
 | `snap-history` | SQLite+FTS5 library, thumbnails, retention |
@@ -245,11 +245,25 @@ pub struct OcrLine { pub text: String, pub rect: RectF, pub words: Vec<OcrWord> 
 pub struct OcrResult { pub lines: Vec<OcrLine>, pub language: Option<String>, pub engine: String }
 impl OcrResult { pub fn text(&self) -> String; /* paragraphs by vertical gaps */ pub fn to_markdown_table(&self) -> Option<String>;
                  pub fn to_tsv(&self) -> Option<String>; pub fn is_empty(&self) -> bool; }
-pub fn recognize(img: &RgbaImage, s: &OcrSettings) -> Result<OcrResult>;     // blocking; upscales small text ×2 for accuracy
-pub struct OcrOptions { pub fast: bool, pub literal: bool } // per-request Apple Vision controls
+pub enum OcrBackend { Default, Native, Sokol, Auto }
+pub struct OcrOptions { pub fast: bool, pub literal: bool, pub engine: OcrBackend, pub line: bool }
+impl OcrOptions { pub fn validated(self) -> Result<Self>; }
+pub fn recognize(img: &RgbaImage, s: &OcrSettings) -> Result<OcrResult>;
+pub fn recognize_private(img: &RgbaImage, settings: &OcrSettings) -> Result<OcrResult>; // redaction scan
 pub fn recognize_with_options(img: &RgbaImage, s: &OcrSettings, options: OcrOptions) -> Result<OcrResult>;
 pub fn recognize_shared(img: &Arc<RgbaImage>, s: &OcrSettings, options: OcrOptions) -> Result<OcrResult>;
-pub fn engines() -> Vec<EngineStatus { engine: OcrEngine, available: bool, note: String }>;
+pub struct OcrUpdateStats { pub unchanged: bool, pub full: bool, pub changed_pixels: u64,
+                            pub read_pixels: u64, pub regions: usize, pub reused_lines: usize }
+pub struct OcrSession; // Default, one per source
+impl OcrSession {
+    pub fn recognize_shared(&mut self, img: &Arc<RgbaImage>, s: &OcrSettings, options: OcrOptions) -> Result<OcrResult>;
+    pub fn stats(&self) -> Option<OcrUpdateStats>;
+    pub fn has_history(&self) -> bool;
+}
+pub const fn sokol_compiled() -> bool;
+pub fn sokol_device() -> Option<&'static str>;
+pub struct EngineStatus { pub engine: OcrEngine, pub available: bool, pub note: String }
+pub fn engines() -> Vec<EngineStatus>;
 pub fn native_languages() -> Vec<String>;
 pub mod codes {
     pub struct Code { pub format: String, pub text: String, pub rect: Option<RectF> }
@@ -257,11 +271,37 @@ pub mod codes {
     pub fn qr(text: &str, module_px: u32) -> RgbaImage;            // QR generation (share link to phone)
 }
 ```
-Engines: Windows `Windows.Media.Ocr` (WinRT via `windows` crate; pick a language
-pack per settings/user profile, run on an MTA thread); macOS Vision
-`VNRecognizeTextRequest` (accurate, language correction, ru+en); Linux/any:
-`tesseract` CLI with TSV output if on PATH or configured; last resort `ocrs`
-(feature `ocrs`, models downloaded on first use to `paths::models_dir()`).
+
+### Recognition policy
+
+The [private Mac build](MACOS.md#private-sokol-build) links the sibling Rust crate `sokol-ocr`
+through `snap-ocr`'s macOS-only adapter. The dependency supplies native Core ML and Metal bindings,
+a CPU implementation and embedded model weights. Share the initialized model across the process.
+Keep pixels and line history scoped to each `OcrSession`.
+
+`OcrBackend::Default` honors `OcrSettings.sokol_mode` when compiled with Sokol. The saved
+`SokolMode` is separate from the regular `OcrEngine`. Its default `Off` preserves the old selection
+and is omitted when serializing settings. Builds without Sokol use the regular engine for saved
+preferences. Explicit Sokol requests on such builds return an unsupported error.
+
+- Regular `OcrEngine::Auto` tries native recognition (Windows.Media.Ocr or Apple Vision), then
+  Tesseract, then optional `ocrs` with models downloaded on first use. Linux has no native OCR.
+- `SokolMode::Only` and `OcrBackend::Sokol` require the bilingual model. A single-line hint
+  selects Sokol when the request omits an engine. Validate options before acquiring pixels.
+- `SokolMode::Auto` and `OcrBackend::Auto` on macOS try Sokol only for English and Russian language
+  preferences. All lines must pass the confidence checks in [the adapter](../crates/snap-ocr/src/platform/macos/sokol.rs).
+  Vision handles the entire frame on uncertainty, empty output or a Sokol error. The returned
+  `OcrResult.engine` names the recognizer that supplied the text.
+- Automatic redaction calls `recognize_private` with the saved regular engine and languages. Apply
+  privacy masks before OCR for the requested output. Sokol word boxes are estimates.
+
+### Incremental recognition
+
+Keep one session per watch and at most one OCR reference per live stream. Changing settings or
+recognition options invalidates Sokol's stored lines. A new crop needs a separate reference.
+Coordinates are in input pixels. Apply an OCR crop's offset once when returning boxes for a larger
+source. After Vision answers an automatic request, Sokol may retain its previous frame for change
+detection. `stats()` reports work only when Sokol supplied the current result. See the [MCP fields](MCP.md#read-an-ocr-profile).
 
 ## snap-redact
 
@@ -515,9 +555,10 @@ pub mod cli { pub fn run(args: Cli) -> Result<i32>; }               // clap; for
 ### MCP session
 
 See [tool discovery and setup](CLI.md#mcp) and [observation examples](MCP.md). A stdio connection
-owns its capture IDs, pins, derived previews, OCR cache and live streams. The server processes ordinary
-calls in order and runs bounded `watch_window` calls on workers. A watch produces one final reply.
-`notifications/cancelled` addresses a request by JSON-RPC ID. Disconnect cancels workers.
+owns its capture IDs, pins, derived previews, OCR cache and live streams. Capture requests stay in order.
+The server has four worker slots for `watch_window` and two for `ocr_image`. `notifications/cancelled`
+addresses a job by JSON-RPC ID. End of input cancels watches and lets standalone OCR finish.
+Explicit shutdown cancels both.
 
 Use source pixels for masks, comparisons and crops. Apply masks before storing a new capture, encoding
 a preview or saving a file. Accessibility labels are drawn on the preview only. Preserve the capture's

@@ -14,8 +14,7 @@ pub(crate) fn find_redactions(engine: &Engine, img: &RgbaImage, kinds: &[RedactK
     if kinds.is_empty() {
         return Ok(Vec::new());
     }
-    let lines: Vec<LineWords> = engine
-        .ocr(img)?
+    let lines: Vec<LineWords> = snap_ocr::recognize_private(img, &settings.ocr)?
         .lines
         .into_iter()
         .map(|line| LineWords { words: line.words.into_iter().map(|w| (w.text, w.rect)).collect() })

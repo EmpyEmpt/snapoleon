@@ -10,7 +10,9 @@ const PARAGRAPH_GAP: f32 = 0.85;
 const INDENT: f32 = 1.5;
 /// A horizontal gap wider than this many line heights between lines sharing a row becomes a tab.
 const TAB_GAP: f32 = 2.5;
-/// A column separator must be at least this many word heights wide.
+/// Maximum centre drift in line heights for labels sharing a baseline.
+const ROW_DRIFT: f32 = 0.35;
+/// A column separator must be at least this many line heights wide.
 const COLUMN_GAP: f32 = 0.9;
 /// Share of rows allowed to cross a column separator (titles, spanning cells).
 const CROSSING_ROWS: f32 = 0.12;
@@ -27,47 +29,30 @@ impl OcrResult {
     /// same row (side-by-side blocks) are joined with a space or a tab, and a
     /// detected table is written row by row with tab-separated cells.
     pub fn text(&self) -> String {
-        let table = detect_table(self);
-        let in_table = |l: &OcrLine| table.as_ref().is_some_and(|t| t.bounds.contains(l.rect.center()));
-
-        // (box, text) in reading order; the table collapses into one chunk.
-        let mut chunks: Vec<(RectF, String)> = Vec::new();
-        let mut table_done = false;
-        for line in self.lines.iter().filter(|l| !l.text.trim().is_empty()) {
-            if in_table(line) {
-                if let (false, Some(t)) = (table_done, &table) {
-                    table_done = true;
-                    chunks.push((t.bounds, t.rows.iter().map(|r| r.join("\t")).collect::<Vec<_>>().join("\n")));
-                }
+        let mut out = String::new();
+        for lines in self.panes() {
+            let table = detect_table(lines);
+            if let Some(cut) = table.as_ref().and_then(|t| t.sidebar) {
+                append_text(&mut out, lines.iter().filter(|l| l.rect.right() <= cut), None);
+                append_text(&mut out, lines.iter().filter(|l| l.rect.x >= cut), table.as_ref());
             } else {
-                chunks.push((line.rect, line.text.trim().to_string()));
+                append_text(&mut out, lines.iter(), table.as_ref());
             }
         }
-        let Some(first) = chunks.first() else { return String::new() };
-        let h = median(self.lines.iter().filter(|l| !in_table(l)).map(|l| l.rect.h)).max(1.0);
-
-        let mut out = first.1.clone();
-        for pair in chunks.windows(2) {
-            let ((prev, prev_text), (cur, cur_text)) = (&pair[0], &pair[1]);
-            let overlap = prev.bottom().min(cur.bottom()) - prev.y.max(cur.y);
-            let same_row = overlap > 0.5 * prev.h.min(cur.h) && cur.x >= prev.right() - 0.5 * h;
-            let sep = if same_row {
-                if cur.x - prev.right() > TAB_GAP * h { "\t" } else { " " }
-            } else if cur.y - prev.bottom() > PARAGRAPH_GAP * h || (cur.x - prev.x > INDENT * h && ends_sentence(prev_text)) {
-                "\n\n"
-            } else {
-                "\n"
-            };
-            out.push_str(sep);
-            out.push_str(cur_text);
-        }
         out
+    }
+
+    /// Sokol starts a new pane by returning to the top of the page.
+    /// Vision can also return to the top for each column of a real table.
+    fn panes(&self) -> impl Iterator<Item = &[OcrLine]> {
+        let ordered = self.engine == "sokol";
+        self.lines.chunk_by(move |prev, next| !ordered || next.rect.bottom() + prev.rect.h >= prev.rect.y)
     }
 
     /// Cells of the detected table, row-major, or `None` when the layout is
     /// not table-like (fewer than two columns or two rows).
     pub fn table(&self) -> Option<Vec<Vec<String>>> {
-        detect_table(self).map(|t| t.rows)
+        self.panes().filter_map(detect_table).max_by_key(|t| t.rows.len()).map(|t| t.rows)
     }
 
     /// GitHub-flavoured markdown table; the first row becomes the header.
@@ -92,6 +77,49 @@ impl OcrResult {
     }
 }
 
+fn append_text<'a>(out: &mut String, lines: impl Iterator<Item = &'a OcrLine> + Clone, table: Option<&Table>) {
+    // The table contains a consecutive range of line centres. Its outer
+    // rectangle can also overlap a nearby label that must stay in the text.
+    let in_table = |line: &OcrLine| table.is_some_and(|t| t.centers.contains(&line.rect.center().y));
+    let h = median(lines.clone().filter(|l| !in_table(l)).map(|l| l.rect.h)).max(1.0);
+    let mut previous: Option<RectF> = None;
+    let mut pending = table;
+    for line in lines.filter(|l| !l.text.trim().is_empty()) {
+        let current = if in_table(line) {
+            let Some(t) = pending.take() else { continue };
+            Some(t)
+        } else {
+            None
+        };
+        let cur = current.map_or(line.rect, |t| t.bounds);
+        if let Some(prev) = previous {
+            let overlap = prev.bottom().min(cur.bottom()) - prev.y.max(cur.y);
+            let same_row = overlap > 0.5 * prev.h.min(cur.h) && cur.x >= prev.right() - 0.5 * h;
+            let sep = if same_row {
+                if cur.x - prev.right() > TAB_GAP * h { "\t" } else { " " }
+            } else if cur.y - prev.bottom() > PARAGRAPH_GAP * h || (cur.x - prev.x > INDENT * h && ends_sentence(out)) {
+                "\n\n"
+            } else {
+                "\n"
+            };
+            out.push_str(sep);
+        } else if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        if let Some(t) = current {
+            for (i, row) in t.rows.iter().enumerate() {
+                if i > 0 {
+                    out.push('\n');
+                }
+                out.push_str(&row.join("\t"));
+            }
+        } else {
+            out.push_str(line.text.trim());
+        }
+        previous = Some(cur);
+    }
+}
+
 fn ends_sentence(s: &str) -> bool {
     s.trim_end().ends_with(['.', '!', '?', ':', '…', '"', '»', '”', ')'])
 }
@@ -101,13 +129,8 @@ fn median(values: impl Iterator<Item = f32>) -> f32 {
     if v.is_empty() {
         return 0.0;
     }
-    v.sort_by(f32::total_cmp);
-    v[v.len() / 2]
-}
-
-fn union(a: RectF, b: RectF) -> RectF {
-    let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
-    RectF::new(x0, y0, a.right().max(b.right()) - x0, a.bottom().max(b.bottom()) - y0)
+    let mid = v.len() / 2;
+    *v.select_nth_unstable_by(mid, f32::total_cmp).1
 }
 
 struct Cell<'a> {
@@ -118,149 +141,228 @@ struct Cell<'a> {
 struct Table {
     rows: Vec<Vec<String>>,
     bounds: RectF,
+    centers: std::ops::RangeInclusive<f32>,
+    sidebar: Option<f32>,
 }
 
-/// Words grouped into visual rows (top to bottom), each sorted left to right,
-/// plus the median word height.
-fn word_rows(r: &OcrResult) -> (Vec<Vec<Cell<'_>>>, f32) {
-    let mut words: Vec<Cell> = Vec::new();
-    for line in &r.lines {
-        if line.words.is_empty() {
-            if !line.text.trim().is_empty() {
+struct Row<'a> {
+    lines: &'a [&'a OcrLine],
+    words: Vec<Cell<'a>>,
+    spans: Vec<RectF>,
+}
+
+/// Group whole lines first. A raised symbol or a low punctuation box
+/// belongs to the same table row as the rest of its text.
+fn word_rows<'a>(mut lines: &'a [&'a OcrLine], h: f32, gap: f32) -> Vec<Row<'a>> {
+    let mut rows = Vec::new();
+    while let Some(first) = lines.first() {
+        let mut center = first.rect.center().y;
+        let mut len = 1;
+        for line in &lines[1..] {
+            let cy = line.rect.center().y;
+            if (cy - center).abs() >= ROW_DRIFT * h.max(line.rect.h) {
+                break;
+            }
+            len += 1;
+            center += (cy - center) / len as f32;
+        }
+        let (row, rest) = lines.split_at(len);
+        lines = rest;
+        let mut words = Vec::with_capacity(row.iter().map(|l| l.words.len().max(1)).sum());
+        for line in row {
+            // Vision can omit individual word boxes. Keep the complete
+            // line in one cell instead of silently dropping a word.
+            if line.words.is_empty() || !line.text.split_whitespace().eq(line.words.iter().map(|w| w.text.as_str())) {
                 words.push(Cell { text: line.text.trim(), rect: line.rect });
+            } else {
+                words.extend(line.words.iter().map(|w| Cell { text: w.text.as_str(), rect: w.rect }));
             }
+        }
+        words.sort_unstable_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
+        let mut spans: Vec<RectF> = Vec::new();
+        for word in &words {
+            match spans.last_mut() {
+                Some(span) if word.rect.x - span.right() < gap => *span = span.union(word.rect),
+                _ => spans.push(word.rect),
+            }
+        }
+        rows.push(Row { lines: row, words, spans });
+    }
+    rows
+}
+
+/// Two cells beside a shared gutter may be left-, right- or centre-aligned.
+/// Walk the gaps together, visiting each at most once.
+fn aligned(a: &Row, b: &Row, h: f32, gap: f32, first: bool) -> bool {
+    let matches = |a: RectF, b: RectF| {
+        let tolerance = 1.25 * h;
+        (a.x - b.x).abs() <= tolerance || (a.right() - b.right()).abs() <= tolerance || (a.center().x - b.center().x).abs() <= tolerance
+    };
+    let (a, b) = (&a.spans, &b.spans);
+    let (mut i, mut j) = (0, 0);
+    while i + 1 < a.len() && j + 1 < b.len() {
+        let start = a[i].right().max(b[j].right());
+        let end = a[i + 1].x.min(b[j + 1].x);
+        if end - start >= gap {
+            // Require a pair of aligned columns to start a table. Once
+            // established, one side can move or be empty in a later row.
+            let left = matches(a[i], b[j]) || matches(a[0], b[0]);
+            let right = matches(a[i + 1], b[j + 1]) || matches(a[a.len() - 1], b[b.len() - 1]);
+            if (left && right) || (!first && (left || right)) {
+                return true;
+            }
+        }
+        if a[i + 1].x <= b[j + 1].x {
+            i += 1;
         } else {
-            words.extend(line.words.iter().filter(|w| !w.text.trim().is_empty()).map(|w| Cell { text: w.text.trim(), rect: w.rect }));
+            j += 1;
         }
     }
-    let h = median(words.iter().map(|w| w.rect.h)).max(1.0);
+    false
+}
 
-    words.sort_by(|a, b| a.rect.center().y.total_cmp(&b.rect.center().y));
-    let mut rows: Vec<Vec<Cell>> = Vec::new();
-    let mut row_center = 0.0;
-    for w in words {
-        let cy = w.rect.center().y;
-        match rows.last_mut() {
-            Some(row) if (cy - row_center).abs() < 0.5 * h.max(w.rect.h) => {
-                row.push(w);
-                row_center += (cy - row_center) / row.len() as f32;
+/// Find consecutive rows with repeated columns, allowing a single intervening
+/// empty or spanning cell. Only consider each run once, even on a full page
+/// of code with persistent line-number gutters.
+fn detect_table(lines: &[OcrLine]) -> Option<Table> {
+    if lines.len() < 2 {
+        return None;
+    }
+    let mut ordered: Vec<_> = lines.iter().filter(|l| !l.text.trim().is_empty()).collect();
+    ordered.sort_unstable_by(|a, b| a.rect.center().y.total_cmp(&b.rect.center().y));
+    let h = median(ordered.iter().map(|l| l.rect.h)).max(1.0);
+    let gap = (COLUMN_GAP * h).max(6.0);
+    let rows = word_rows(&ordered, h, gap);
+    let mut best: Option<Table> = None;
+    let mut start = 0;
+    while start + 1 < rows.len() {
+        let mut end = start;
+        while end + 1 < rows.len() {
+            let mut next = end + 1;
+            if rows[next].spans.len() < 2 {
+                next += 1;
             }
-            _ => {
-                row_center = cy;
-                rows.push(vec![w]);
+            if next >= rows.len() || !aligned(&rows[end], &rows[next], h, gap, end == start) {
+                break;
             }
+            end = next;
+        }
+        if end > start
+            && best.as_ref().is_none_or(|t| t.rows.len() < end - start + 1)
+            && let Some(table) = build_table(&rows[start..=end], gap)
+        {
+            best = Some(table);
+        }
+        start = end + 1;
+    }
+    // Check the leading gutter against the full page only once, for
+    // the selected grid. Checking all lines per candidate would be quadratic.
+    let mut table = best?;
+    if let Some(cut) = table.sidebar
+        && has_sidebar(&table, lines, cut)
+    {
+        for row in &mut table.rows {
+            row.remove(0);
+        }
+        table.rows.retain(|row| row.iter().any(|cell| !cell.is_empty()));
+        table.bounds.w = table.bounds.right() - cut;
+        table.bounds.x = cut;
+    } else {
+        table.sidebar = None;
+    }
+    Some(table)
+}
+
+// A list alongside a grid can line up with several records by accident.
+// Only detach it if both sides have independent rows, the list continues
+// past the grid, and the proposed gutter is clear across the whole page.
+fn has_sidebar(table: &Table, lines: &[OcrLine], cut: f32) -> bool {
+    if table.rows[0].len() < 3
+        || !table.rows.iter().any(|r| r[1..].iter().all(String::is_empty))
+        || table.rows.iter().filter(|r| r[0].is_empty()).count() < 2
+    {
+        return false;
+    }
+    let mut continued = false;
+    for line in lines {
+        if line.rect.right() <= cut {
+            continued |= line.rect.y > table.bounds.bottom();
+        } else if line.rect.x < cut {
+            return false;
         }
     }
-    for row in &mut rows {
-        row.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
-    }
-    (rows, h)
+    continued
 }
 
-/// The longest run of consecutive rows that share at least one empty vertical
-/// strip, so a table inside a screenshot of other text is still found.
-fn detect_table(r: &OcrResult) -> Option<Table> {
-    let (rows, h) = word_rows(r);
-    if rows.len() < 2 {
-        return None;
-    }
-    let min_x = rows.iter().flatten().map(|w| w.rect.x).fold(f32::MAX, f32::min).floor();
-    let max_x = rows.iter().flatten().map(|w| w.rect.right()).fold(f32::MIN, f32::max).ceil();
-    let width = (max_x - min_x) as usize;
-    if width == 0 || width > 100_000 {
-        return None;
-    }
-    let covers: Vec<Vec<bool>> = rows.iter().map(|row| row_cover(row, min_x, width)).collect();
-
-    let mut best: Option<(usize, Table)> = None;
-    for start in 0..rows.len() - 1 {
-        let mut count = vec![0u32; width + 1];
-        for end in start..rows.len() {
-            for (c, on) in count.iter_mut().zip(&covers[end]) {
-                *c += *on as u32;
-            }
-            if end == start {
-                continue;
-            }
-            let Some(seps) = separators(&count, end - start + 1, min_x, h) else { break };
-            if best.as_ref().is_none_or(|(len, _)| end - start + 1 > *len)
-                && let Some(table) = build_table(&rows[start..=end], &seps)
-            {
-                best = Some((end - start + 1, table));
-            }
+/// Sweep occupied interval endpoints, rather than allocating and rescanning
+/// a row-by-pixel bitmap. Gaps crossed by a few spanning labels are allowed.
+fn separators(block: &[Row], gap: f32) -> Vec<f32> {
+    let tolerance = (block.len() as f32 * CROSSING_ROWS) as i32;
+    let mut edges = Vec::with_capacity(block.iter().map(|r| r.spans.len() * 2).sum());
+    for row in block {
+        for span in &row.spans {
+            edges.extend([(span.x, 1), (span.right(), -1)]);
         }
     }
-    best.map(|(_, t)| t)
-}
-
-/// Assign words to the columns delimited by `seps`; rejects blocks that are
-/// mostly single cells or whose cells read like prose.
-fn build_table(block: &[Vec<Cell>], seps: &[(f32, f32)]) -> Option<Table> {
-    let columns = seps.len() + 1;
-    let table: Vec<Vec<String>> = block
-        .iter()
-        .map(|row| {
-            let mut cells = vec![String::new(); columns];
-            for w in row {
-                let cx = w.rect.center().x;
-                let cell = &mut cells[seps.iter().take_while(|(_, end)| cx > *end).count()];
-                if !cell.is_empty() {
-                    cell.push(' ');
-                }
-                cell.push_str(w.text);
-            }
-            cells
-        })
-        .collect();
-
-    // First and last rows anchor the table, most rows span several columns and
-    // every column carries data in at least half of them.
-    let filled = |r: &Vec<String>| r.iter().filter(|c| !c.is_empty()).count();
-    let anchored = filled(&table[0]) >= 2 && filled(&table[table.len() - 1]) >= 2;
-    let multi = table.iter().filter(|r| filled(r) >= 2).count();
-    let columns_used = (0..columns).all(|c| table.iter().filter(|r| !r[c].is_empty()).count() * 2 >= table.len());
-    let cells: Vec<&String> = table.iter().flatten().filter(|c| !c.is_empty()).collect();
-    let words_per_cell = cells.iter().map(|c| c.split_whitespace().count()).sum::<usize>() as f32 / cells.len().max(1) as f32;
-    if !anchored || multi * 10 < table.len() * 7 || !columns_used || words_per_cell > MAX_CELL_WORDS {
-        return None;
-    }
-
-    let bounds = block.iter().flatten().map(|w| w.rect).reduce(union)?;
-    Some(Table { rows: table, bounds })
-}
-
-/// Which x positions (relative to `min_x`) a row's words cover.
-fn row_cover(row: &[Cell], min_x: f32, width: usize) -> Vec<bool> {
-    let mut cover = vec![false; width + 1];
-    for w in row {
-        let from = ((w.rect.x - min_x).max(0.0) as usize).min(width);
-        let to = ((w.rect.right() - min_x).ceil() as usize).min(width);
-        cover[from..=to.max(from)].fill(true);
-    }
-    cover
-}
-
-/// Empty vertical strips (start, end) between columns, or `None` for a single column.
-fn separators(cover: &[u32], rows: usize, min_x: f32, h: f32) -> Option<Vec<(f32, f32)>> {
-    let tolerance = (rows as f32 * CROSSING_ROWS) as u32;
-    let first = cover.iter().position(|c| *c > tolerance)?;
-    let last = cover.iter().rposition(|c| *c > tolerance)?;
-    let min_gap = (COLUMN_GAP * h).max(6.0);
-
+    edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut seps = Vec::new();
-    let mut x = first;
-    while x <= last {
-        if cover[x] > tolerance {
-            x += 1;
-            continue;
-        }
-        let start = x;
-        while x <= last && cover[x] <= tolerance {
-            x += 1;
-        }
-        if (x - start) as f32 >= min_gap {
-            seps.push((min_x + start as f32, min_x + x as f32));
+    let mut active = 0;
+    let mut last = None;
+    for (x, delta) in edges {
+        active += delta;
+        if active == tolerance && delta < 0 {
+            last = Some(x);
+        } else if active == tolerance + 1
+            && delta > 0
+            && let Some(start) = last
+            && x - start >= gap
+        {
+            seps.push((start + x) * 0.5);
         }
     }
-    (!seps.is_empty()).then_some(seps)
+    seps
+}
+
+fn build_table(block: &[Row], gap: f32) -> Option<Table> {
+    let seps = separators(block, gap);
+    let columns = seps.len() + 1;
+    let words: usize = block.iter().map(|r| r.words.len()).sum();
+    // Every column must be occupied in at least half the rows. Bound the
+    // output allocation by the number of actual words, even on sparse pages.
+    if columns < 2 || columns > words / block.len().div_ceil(2) || words as f32 > MAX_CELL_WORDS * (columns * block.len()) as f32 {
+        return None;
+    }
+    let mut table = Vec::with_capacity(block.len());
+    let mut used = vec![0usize; columns];
+    let (mut multi, mut cells, mut count) = (0usize, 0usize, 0usize);
+    for (i, row) in block.iter().enumerate() {
+        let mut values = vec![String::new(); columns];
+        let mut filled = 0;
+        for w in &row.words {
+            let col = seps.partition_point(|x| *x < w.rect.center().x);
+            let cell = &mut values[col];
+            if cell.is_empty() {
+                filled += 1;
+                used[col] += 1;
+            } else {
+                cell.push(' ');
+            }
+            count += w.text.split_whitespace().count();
+            cell.push_str(w.text);
+        }
+        // The outer rows anchor the grid. A pair alone needs matching
+        // occupied columns to distinguish a table from unrelated controls.
+        if (i == 0 || i + 1 == block.len()) && (filled < 2 || (block.len() == 2 && filled < columns)) {
+            return None;
+        }
+        multi += usize::from(filled >= 2);
+        cells += filled;
+        table.push(values);
+    }
+    if multi * 10 < block.len() * 7 || used.iter().any(|n| n * 2 < block.len()) || count as f32 > MAX_CELL_WORDS * cells as f32 {
+        return None;
+    }
+    let bounds = block.iter().flat_map(|r| r.lines).map(|l| l.rect).reduce(RectF::union)?;
+    let centers = block.first()?.lines.first()?.rect.center().y..=block.last()?.lines.last()?.rect.center().y;
+    Some(Table { rows: table, bounds, centers, sidebar: seps.first().copied() })
 }

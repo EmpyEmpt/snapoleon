@@ -10,7 +10,11 @@ use fast_image_resize::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use snap_capture::WindowInfo;
-use snap_core::{Error, Rect, Result, RgbaImage, t, tf};
+use snap_core::{
+    Error, Rect, Result, RgbaImage,
+    geom::{PointDisplay, PointLayout},
+    t,
+};
 
 #[derive(Clone)]
 pub(super) struct Preview {
@@ -104,104 +108,164 @@ pub(super) fn region(args: &Value) -> Result<Option<Rect>> {
     Ok(Some(Rect::new(x, y, width as u32, height as u32)))
 }
 
-pub(super) fn crop(image: &RgbaImage, region: Rect) -> Result<RgbaImage> {
-    let (w, h) = image.dimensions();
-    let Rect { x, y, w: width, h: height } = region;
-    let fits = |start: i32, len: u32, bound: u32| start >= 0 && i64::from(start) + i64::from(len) <= i64::from(bound);
-    if region.is_empty() || !fits(x, width, w) || !fits(y, height, h) {
-        return Err(Error::invalid(tf("render.outside", &[("width", &w.to_string()), ("height", &h.to_string())])));
-    }
-
-    let stride = w as usize * 4;
-    let row_bytes = width as usize * 4;
-    let mut out = RgbaImage::new(width, height);
-    for (row, dst) in out.chunks_exact_mut(row_bytes).enumerate() {
-        let start = (y as usize + row) * stride + x as usize * 4;
-        dst.copy_from_slice(&image.as_raw()[start..start + row_bytes]);
-    }
-    Ok(out)
-}
+pub(super) use crate::pixels::crop;
 
 fn bounds(r: Rect) -> Value {
     json!({ "x": r.x, "y": r.y, "width": r.w, "height": r.h })
 }
 
-/// `screen_rect` describes the entire captured image; `region` is relative to that image. History files have no
-/// reliable desktop position. A minimized window's restore bounds also don't identify live desktop pixels.
-pub(super) fn coordinates(
-    screen_rect: Option<Rect>,
-    window: Option<&WindowInfo>,
-    scale: f32,
-    region: Rect,
-    preview: Option<&Preview>,
-) -> Value {
-    let mut map = json!({ "source_region": bounds(region) });
-    if let Some(p) = preview {
-        map["preview"] = json!({ "width": p.width, "height": p.height, "downscaled": p.width < region.w || p.height < region.h });
-        // Rounding the shorter side means the two ratios can differ slightly.
-        map["preview_to_source"] = json!({
-            "offset_x": region.x, "offset_y": region.y,
-            "scale_x": f64::from(region.w) / f64::from(p.width),
-            "scale_y": f64::from(region.h) / f64::from(p.height),
-        });
-    }
-    let Some(frame) = screen_rect else {
-        return map;
-    };
-    let desktop = Rect::new(frame.x + region.x, frame.y + region.y, region.w, region.h);
-    map["scale_factor"] = json!(scale);
-    if let Some(w) = window {
-        map["window_px"] = bounds(desktop.relative_to(w.rect.origin()));
-        if w.minimized {
-            return map;
+/// Keep the display transforms with the captured pixels. Replaying a pinned or masked frame must not reinterpret
+/// its origin using a later arrangement of displays. PointLayout::current reads at most 32 displays.
+#[derive(Clone, Default)]
+pub(super) struct Layout(PointLayout);
+
+impl Layout {
+    pub(super) fn snapshot(_screen_rect: Option<Rect>) -> Self {
+        #[cfg(target_os = "macos")]
+        if _screen_rect.is_some() {
+            return Self(PointLayout::current());
         }
-        if let Some((origin, dpi)) = w.mapping.as_ref().and_then(|m| m.monitor).filter(|(_, dpi)| *dpi > 0) {
-            let r = desktop.relative_to(origin);
-            let factor = f64::from(dpi) / 96.0;
-            map["windows_monitor_dip"] = json!({
-                "x": f64::from(r.x) / factor, "y": f64::from(r.y) / factor,
-                "width": f64::from(r.w) / factor, "height": f64::from(r.h) / factor,
+        Self::default()
+    }
+
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.0.displays.capacity() * size_of::<PointDisplay>()
+    }
+
+    /// The stored window origin includes any initial crop in backing pixels. A get_capture region adds a second
+    /// offset in that same space. Files and history don't have a reliable desktop origin.
+    pub(super) fn coordinates(
+        &self,
+        screen_rect: Option<Rect>,
+        window: Option<&WindowInfo>,
+        scale: f32,
+        region: Rect,
+        preview: Option<&Preview>,
+    ) -> Value {
+        let mut map = json!({ "source_region": bounds(region) });
+        if let Some(p) = preview {
+            map["preview"] = json!({ "width": p.width, "height": p.height, "downscaled": p.width < region.w || p.height < region.h });
+            // Rounding the shorter side means the two ratios can differ slightly.
+            map["preview_to_source"] = json!({
+                "offset_x": region.x, "offset_y": region.y,
+                "scale_x": f64::from(region.w) / f64::from(p.width),
+                "scale_y": f64::from(region.h) / f64::from(p.height),
             });
         }
+        let Some(frame) = screen_rect else {
+            return map;
+        };
+        let view = Rect::new(frame.x + region.x, frame.y + region.y, region.w, region.h);
+        map["scale_factor"] = json!(scale);
+        if let Some(w) = window {
+            let local = view.relative_to(w.rect.origin());
+            map["window_px"] = bounds(local);
+            // Restore bounds don't identify live desktop pixels.
+            if w.minimized {
+                return map;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                self.window_points(&mut map, w.rect, local, f64::from(scale));
+                return map;
+            }
+            #[cfg(not(target_os = "macos"))]
+            if let Some((origin, dpi)) = w.mapping.as_ref().and_then(|m| m.monitor).filter(|(_, dpi)| *dpi > 0) {
+                let r = view.relative_to(origin);
+                let factor = f64::from(dpi) / 96.0;
+                map["windows_monitor_dip"] = json!({
+                    "x": f64::from(r.x) / factor, "y": f64::from(r.y) / factor,
+                    "width": f64::from(r.w) / factor, "height": f64::from(r.h) / factor,
+                });
+            }
+        }
+        map["desktop_px"] = bounds(view);
+        #[cfg(target_os = "macos")]
+        self.desktop_points(&mut map, view);
+        map
     }
-    map["desktop_px"] = bounds(desktop);
-    #[cfg(target_os = "macos")]
-    macos_points(&mut map, desktop, window);
-    map
+
+    /// Preserve the original x/y/w/h wire shape where there is one physical rectangle. A window spanning
+    /// different transforms has per-display rectangles instead. A stored crop's private origin stays unchanged.
+    pub(super) fn align_screen_rect(&self, data: &mut Value) {
+        if !cfg!(target_os = "macos") || data.get("screen_rect").is_none() || data["coordinates"].get("window_px").is_none() {
+            return;
+        }
+        let px = &data["coordinates"]["desktop_px"];
+        if px.is_object() {
+            data["screen_rect"] = json!({ "x": px["x"], "y": px["y"], "w": px["width"], "h": px["height"] });
+        } else if let Some(fields) = data.as_object_mut() {
+            fields.remove("screen_rect");
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
-fn macos_points(map: &mut Value, desktop: Rect, window: Option<&WindowInfo>) {
-    use snap_core::{
-        Point,
-        geom::{PointDisplay, PointLayout},
-    };
+impl Layout {
+    fn window_points(&self, map: &mut Value, window: Rect, local: Rect, backing: f64) {
+        // The CG window list maps the frame through the display under its centre. Reverse just that origin.
+        // ScreenCaptureKit can retain a different backing scale across the seam, including for a live stream.
+        let centre = snap_core::Point::new(window.x + (window.w / 2) as i32, window.y + (window.h / 2) as i32);
+        let Some(anchor) = self.0.display_at(centre) else { return };
+        if !backing.is_finite() || backing <= 0.0 {
+            return;
+        }
+        let (wx, wy) = anchor.to_points(f64::from(window.x), f64::from(window.y));
+        let x = wx + f64::from(local.x) / backing;
+        let y = wy + f64::from(local.y) / backing;
+        let w = f64::from(local.w) / backing;
+        let h = f64::from(local.h) / backing;
+        map["macos_points"] = json!({ "x": x, "y": y, "width": w, "height": h });
 
-    let layout = PointLayout::current();
-    let points = |display: &PointDisplay, r: Rect| {
-        let (x, y) = display.to_points(f64::from(r.x), f64::from(r.y));
-        json!({ "x": x, "y": y, "width": f64::from(r.w) / display.scale, "height": f64::from(r.h) / display.scale })
-    };
-    // Window frames use the display under their centre, even for a crop that falls on the other side of a seam.
-    if let Some(w) = window {
-        let centre = Point::new(w.rect.x + (w.rect.w / 2) as i32, w.rect.y + (w.rect.h / 2) as i32);
-        if let Some(display) = layout.display_at(centre) {
-            map["macos_points"] = points(display, desktop);
+        // A crop can lie on a different display than the window centre. Split only when one transform cannot
+        // describe the visible pieces. Keep fractional points for clicks, enclosing physical pixels for crops.
+        let pieces = self.0.displays.iter().filter_map(|d| {
+            let left = x.max(d.origin.0);
+            let top = y.max(d.origin.1);
+            let right = (x + w).min(d.origin.0 + d.size.0);
+            let bottom = (y + h).min(d.origin.1 + d.size.1);
+            (right > left && bottom > top).then_some((d, left, top, right, bottom))
+        });
+        let Some((first, ..)) = pieces.clone().next() else { return };
+        if pieces.clone().all(|(d, ..)| d.scale == first.scale && d.to_pixels(0., 0.) == first.to_pixels(0., 0.)) {
+            map["desktop_px"] = bounds(covering_pixels(first, x, y, x + w, y + h));
+            return;
         }
-        return;
+        map["displays"] = Value::Array(
+            pieces
+                .map(|(display, left, top, right, bottom)| {
+                    json!({
+                        "desktop_px": bounds(covering_pixels(display, left, top, right, bottom)),
+                        "macos_points": { "x": left, "y": top, "width": right - left, "height": bottom - top },
+                    })
+                })
+                .collect(),
+        );
     }
-    // A desktop region spanning displays can have different offsets and pixels per point on each side.
-    let mut parts = Vec::new();
-    for display in &layout.displays {
-        if let Some(r) = display.rect.intersect(desktop) {
-            if r == desktop {
-                map["macos_points"] = points(display, r);
-                return;
+
+    fn desktop_points(&self, map: &mut Value, desktop: Rect) {
+        let mut parts = Vec::new();
+        for display in &self.0.displays {
+            if let Some(r) = display.rect.intersect(desktop) {
+                let (x, y) = display.to_points(f64::from(r.x), f64::from(r.y));
+                let points = json!({ "x": x, "y": y, "width": f64::from(r.w) / display.scale, "height": f64::from(r.h) / display.scale });
+                if r == desktop {
+                    map["macos_points"] = points;
+                    return;
+                }
+                parts.push(json!({ "desktop_px": bounds(r), "macos_points": points }));
             }
-            parts.push(json!({ "desktop_px": bounds(r), "macos_points": points(display, r) }));
+        }
+        if !parts.is_empty() {
+            map["displays"] = Value::Array(parts);
         }
     }
-    if !parts.is_empty() {
-        map["displays"] = Value::Array(parts);
-    }
+}
+
+#[cfg(target_os = "macos")]
+fn covering_pixels(display: &PointDisplay, left: f64, top: f64, right: f64, bottom: f64) -> Rect {
+    let (x0, y0) = display.to_pixels(left, top);
+    let (x1, y1) = display.to_pixels(right, bottom);
+    let (x, y) = (x0.floor() as i32, y0.floor() as i32);
+    Rect::new(x, y, x.abs_diff(x1.ceil() as i32), y.abs_diff(y1.ceil() as i32))
 }

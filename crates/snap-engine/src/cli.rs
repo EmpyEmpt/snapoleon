@@ -169,6 +169,21 @@ pub struct RecordArgs {
 pub struct OcrArgs {
     /// Image file, or "-" to read the image from stdin.
     pub input: String,
+    /// Select the OCR engine for this request only.
+    #[arg(long, value_parser = crate::OCR_ENGINES)]
+    pub engine: Option<String>,
+    /// Limit OCR to an image-local rectangle. Return boxes in original pixels.
+    #[arg(long, value_name = "X,Y,W,H", value_parser = parse_region)]
+    pub region: Option<Rect>,
+    /// Skip contextual correction for identifiers and mixed-script text.
+    #[arg(long)]
+    pub literal: bool,
+    /// Read one tightly cropped line with Sokol.
+    #[arg(long, conflicts_with_all = ["markdown", "tsv"])]
+    pub line: bool,
+    /// Include image loading and recognition times in JSON.
+    #[arg(long, conflicts_with_all = ["markdown", "tsv"])]
+    pub profile: bool,
     /// Print a table as Markdown.
     #[arg(long)]
     pub markdown: bool,

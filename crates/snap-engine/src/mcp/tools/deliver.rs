@@ -87,10 +87,24 @@ impl Tools {
             }
             "text" if before.is_none() => {
                 let t = Instant::now();
-                let (ocr, hit) = self.recognize(frame, region, Default::default())?;
-                profile["ocr_ms"] = json!(ms(t));
-                profile["ocr_hit"] = json!(hit);
-                data["text"] = json!(ocr.text());
+                let ocr = self.recognize(frame, region, ocr::options(args)?)?;
+                // A watch may already have spent time reading several frames.
+                let elapsed = ms(t);
+                let watch_ms = profile["watch_ocr_ms"].as_f64();
+                if watch_ms.is_some() {
+                    profile["delivery_ocr_ms"] = json!(elapsed);
+                }
+                profile["ocr_ms"] = json!(watch_ms.unwrap_or_default() + elapsed);
+                profile["ocr_hit"] = json!(ocr.cache_hit);
+                if !ocr.cache_hit && args["profile"] == true {
+                    crate::profile_ocr_device(&mut profile, &ocr.result);
+                }
+                if let Some(stats) = ocr.incremental {
+                    let key = if profile.get("incremental").is_some() { "delivery_incremental" } else { "incremental" };
+                    profile[key] = stats;
+                }
+                data["engine"] = json!(ocr.result.engine);
+                data["text"] = json!(ocr.result.text());
             }
             "metadata" if before.is_none() => {}
             "changes" | "metadata" => {
@@ -109,7 +123,7 @@ impl Tools {
                     for r in delta.regions {
                         if let Some(area) = r.inflate(8).intersect(bounds) {
                             let preview = render::preview(&render::crop(&pixels, area)?, max_side)?;
-                            crops.push(render::coordinates(frame.screen_rect, frame.window.as_deref(), frame.scale, area, Some(&preview)));
+                            crops.push(frame.coordinates(area, Some(&preview)));
                             images.push(preview.block);
                         }
                     }
@@ -119,7 +133,8 @@ impl Tools {
             }
             _ => return Err(invalid("output")),
         }
-        data["coordinates"] = render::coordinates(frame.screen_rect, frame.window.as_deref(), frame.scale, view, shown.as_deref());
+        data["coordinates"] = frame.coordinates(view, shown.as_deref());
+        frame.layout.align_screen_rect(&mut data);
         if let Some(p) = shown {
             images.push(Arc::try_unwrap(p).map_or_else(|p| p.block.clone(), |p| p.block));
         }

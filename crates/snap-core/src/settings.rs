@@ -661,10 +661,29 @@ pub enum OcrEngine {
     Tesseract,
 }
 
+/// Keep the legacy engine valid when a profile is moved back to an older build.
+/// Older clients ignore this additional field and preserve all other preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SokolMode {
+    #[default]
+    Off,
+    Auto,
+    Only,
+}
+
+impl SokolMode {
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OcrSettings {
     pub engine: OcrEngine,
+    #[serde(skip_serializing_if = "SokolMode::is_off")]
+    pub sokol_mode: SokolMode,
     /// Preferred languages (BCP-47). Empty = user profile languages.
     pub languages: Vec<String>,
     pub tesseract_path: String,
@@ -672,7 +691,7 @@ pub struct OcrSettings {
 
 impl Default for OcrSettings {
     fn default() -> Self {
-        Self { engine: OcrEngine::Auto, languages: Vec::new(), tesseract_path: String::new() }
+        Self { engine: OcrEngine::Auto, sokol_mode: SokolMode::Off, languages: Vec::new(), tesseract_path: String::new() }
     }
 }
 

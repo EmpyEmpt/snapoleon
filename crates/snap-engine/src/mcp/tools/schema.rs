@@ -54,10 +54,11 @@ pub(in crate::mcp) fn validate(name: &str, args: &Value) -> Result<()> {
     if matches!(name, "capture_window" | "inspect_window" | "watch_window") {
         super::target(args)?;
     }
+    let mode = args.get("output").or_else(|| args.get("return")).and_then(Value::as_str);
+    let mut reads_text = name == "ocr_image" || mode == Some("text");
     match name {
         "capture_window" => {
             let since = super::baseline(args)?;
-            let mode = args.get("output").or_else(|| args.get("return")).and_then(Value::as_str);
             if mode == Some("changes") && since.is_none() {
                 return Err(invalid("since_id"));
             }
@@ -66,12 +67,21 @@ pub(in crate::mcp) fn validate(name: &str, args: &Value) -> Result<()> {
             }
         }
         "watch_window" => {
-            watch::parse(args)?;
+            reads_text |= watch::parse(args)?.uses_ocr();
         }
         "ocr_image" | "decode_codes" if args.get("path").is_some() == args.get("capture_id").is_some() => {
             return Err(snap_core::Error::invalid(t("mcp.error.needs_source")));
         }
         _ => {}
+    }
+    if args.get("engine").is_some() || args["line"] == true {
+        if !reads_text {
+            return Err(snap_core::Error::invalid(t("ocr.error.unused_options")));
+        }
+        if args["line"] == true && matches!(args["format"].as_str(), Some("markdown_table" | "tsv")) {
+            return Err(snap_core::Error::invalid(t("ocr.error.line_table")));
+        }
+        super::ocr::options(args)?;
     }
     Ok(())
 }
@@ -242,8 +252,15 @@ fn image_output() -> Value {
     json!({ "type": "string", "enum": ["image", "metadata", "text"], "description": t("agent_tools.arg.output") })
 }
 
+fn ocr_options() -> Value {
+    json!({
+        "engine": { "type": "string", "enum": crate::OCR_ENGINES, "description": t("agent_tools.arg.ocr_engine") },
+        "line": { "type": "boolean", "description": t("agent_tools.arg.ocr_line") },
+    })
+}
+
 fn capture_options() -> Value {
-    merge([preview(), json!({ "pin_seconds": pin_seconds(), "save_to": save_to(), "output": image_output() })])
+    merge([preview(), ocr_options(), json!({ "pin_seconds": pin_seconds(), "save_to": save_to(), "output": image_output() })])
 }
 
 fn window_options() -> Value {
@@ -251,6 +268,7 @@ fn window_options() -> Value {
     merge([
         target(),
         preview(),
+        ocr_options(),
         json!({
             "save_to": save_to(), "pin_seconds": pin_seconds(), "max_regions": max_regions(), "region": region(),
             "output": { "type": "string", "enum": modes, "description": t("agent_tools.arg.window_output") },
@@ -297,7 +315,7 @@ fn capture_window() -> Value {
 }
 
 fn capture_windows() -> Value {
-    let mut fields = preview();
+    let mut fields = merge([preview(), ocr_options()]);
     fields["ids"] = json!({ "type": "array", "items": window_id(), "minItems": 1, "maxItems": 6, "uniqueItems": true });
     fields["pin_seconds"] = pin_seconds();
     fields["output"] = json!({ "type": "string", "enum": ["image", "metadata", "text"], "default": "image" });
@@ -329,7 +347,11 @@ fn inspect_window() -> Value {
 }
 
 fn get_capture() -> Value {
-    let fields = merge([preview(), json!({ "id": capture_id(), "region": region(), "save_to": save_to(), "output": image_output() })]);
+    let fields = merge([
+        preview(),
+        ocr_options(),
+        json!({ "id": capture_id(), "region": region(), "save_to": save_to(), "output": image_output() }),
+    ]);
     object(fields, &["id"])
 }
 
@@ -356,7 +378,7 @@ fn diff_captures() -> Value {
 }
 
 fn ocr_image() -> Value {
-    let mut fields = source();
+    let mut fields = merge([source(), ocr_options()]);
     fields["region"] = region();
     fields["privacy"] = privacy::schema();
     fields["profile"] = profile();

@@ -22,6 +22,7 @@ use snap_core::{Result, t, tf};
 use crate::Engine;
 
 mod live;
+mod preferences;
 mod privacy;
 mod render;
 mod tools;
@@ -53,16 +54,22 @@ enum Shutdown {
 
 /// Serve until the MCP host closes stdin or asks the server to shut down.
 pub fn serve_stdio(engine: Engine) -> Result<()> {
-    serve(engine, io::stdin().lock(), io::stdout())
+    snap_ocr::prewarm_mcp(&engine.settings().ocr);
+    let preferences = preferences::Preferences::new(engine, Some(snap_core::paths::settings_file()));
+    run(preferences, io::stdin().lock(), io::stdout())
+}
+
+/// Embedded servers use the supplied engine without consulting the desktop profile.
+pub fn serve(engine: Engine, input: impl BufRead, output: impl Write + Send) -> Result<()> {
+    run(preferences::Preferences::new(engine, None), input, output)
 }
 
 /// Capture commands stay ordered. Watches and standalone OCR run concurrently, so a cold
 /// recognition engine cannot stall the reader. EOF cancels watches but drains piped OCR.
-pub fn serve(engine: Engine, input: impl BufRead, output: impl Write + Send) -> Result<()> {
-    let tools = tools::Tools::new(engine);
+fn run(mut preferences: preferences::Preferences, input: impl BufRead, output: impl Write + Send) -> Result<()> {
     let session = Mutex::new(Session { output, jobs: HashMap::new(), previous: Value::Null, failure: None, closing: false });
     thread::scope(|scope| {
-        let result = read_requests(scope, &tools, &session, input);
+        let result = read_requests(scope, &mut preferences, &session, input);
         session.lock().close(if result.is_ok() { Shutdown::Eof } else { Shutdown::Abort });
         result
     })?;
@@ -137,7 +144,7 @@ impl<W: Write> Session<W> {
 
 fn read_requests<'scope, W: Write + Send>(
     scope: &'scope thread::Scope<'scope, '_>,
-    tools: &'scope tools::Tools,
+    preferences: &mut preferences::Preferences,
     session: &'scope Mutex<Session<W>>,
     input: impl BufRead,
 ) -> io::Result<()> {
@@ -163,7 +170,7 @@ fn read_requests<'scope, W: Write + Send>(
             if session.lock().closing {
                 break;
             }
-            if let Some(reply) = handle_message(scope, tools, session, &message, batch.as_ref()) {
+            if let Some(reply) = handle_message(scope, preferences, session, &message, batch.as_ref()) {
                 session.lock().reply(batch.clone(), Some(reply));
             }
         }
@@ -178,7 +185,7 @@ fn read_requests<'scope, W: Write + Send>(
 
 fn handle_message<'scope, W: Write + Send>(
     scope: &'scope thread::Scope<'scope, '_>,
-    tools: &'scope tools::Tools,
+    preferences: &mut preferences::Preferences,
     session: &'scope Mutex<Session<W>>,
     message: &Value,
     batch: Option<&Batch>,
@@ -228,6 +235,13 @@ fn handle_message<'scope, W: Write + Send>(
                 let result = tools::Output::data(json!({ "previous": previous })).into_result(false);
                 return Some(success(&id, result));
             }
+            let tools = match preferences.tools(&args) {
+                Ok(tools) => tools,
+                Err(error) => {
+                    let output = tools::Output::text(crate::exec::error_text(&error));
+                    return Some(success(&id, output.into_result(true)));
+                }
+            };
             let (tool, limit, busy) = match name {
                 "watch_window" => ("watch_window", MAX_WATCHES, "mcp.transport.busy"),
                 "ocr_image" => ("ocr_image", MAX_OCR, "mcp.transport.ocr_busy"),
@@ -243,8 +257,9 @@ fn handle_message<'scope, W: Write + Send>(
             }
             let batch = batch.cloned();
             let job_id = id.clone();
+            let tools = Arc::clone(tools);
             let started = thread::Builder::new().name(format!("mcp-{tool}")).spawn_scoped(scope, move || {
-                let reply = (!cancelled.load(Ordering::Acquire)).then(|| call(tools, &job_id, tool, &args, &cancelled));
+                let reply = (!cancelled.load(Ordering::Acquire)).then(|| call(&tools, &job_id, tool, &args, &cancelled));
                 // A native OCR call can outlive cancellation. Hold its slot until it returns, then discard the result.
                 let mut state = session.lock();
                 state.jobs.remove(&job_id);

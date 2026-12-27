@@ -99,6 +99,10 @@ impl Privacy {
         !self.kinds.is_empty() || !self.manual.is_empty()
     }
 
+    pub(super) fn has_manual_masks(&self) -> bool {
+        !self.manual.is_empty()
+    }
+
     pub(super) fn check_bounds(&self, width: u32, height: u32) -> Result<()> {
         if self.manual.iter().any(|r| r.right() as u32 > width || r.bottom() as u32 > height) {
             return Err(Error::invalid(t("mcp.privacy.bounds")));
@@ -116,7 +120,9 @@ impl Privacy {
         self.detected.clear();
         if !self.kinds.is_empty() {
             let failed = || Error::Policy(t("mcp.privacy.failed").into_owned());
-            let ocr = engine.ocr(image).map_err(|_| failed())?;
+            // The caller's recognition engine and single-line hint apply only to
+            // the already masked result. Always scan the entire original here.
+            let ocr = snap_ocr::recognize_private(image, &engine.settings().ocr).map_err(|_| failed())?;
             // Scan once across lines so a multiline private key covers its body as well as its header.
             // Hide whole affected lines: OCR word boundaries can split punctuation and token fragments.
             let mut text = String::new();

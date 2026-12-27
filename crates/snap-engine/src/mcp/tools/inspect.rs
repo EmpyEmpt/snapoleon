@@ -78,8 +78,10 @@ impl Tools {
         // Auto masking populates detected regions during prepare. Only sanitized labels may enter the frame store.
         frame.details["inspection"] = inspection(result, &policy, element);
         let frame = Arc::new(frame);
-        self.store.put(frame.clone(), None)?;
-        self.deliver(&frame, args, None, default_output, &marks, timings)
+        let pending = self.store.put(&frame, None)?;
+        let output = self.deliver(&frame, args, None, default_output, &marks, timings)?;
+        pending.commit();
+        Ok(output)
     }
 }
 

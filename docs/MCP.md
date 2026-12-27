@@ -19,6 +19,7 @@ Call **`watch_window`** to wait up to 30 seconds for PLAY to stay visible for 30
 Snapoleon samples locally and returns metadata by default. In `structuredContent`, check
 `watch.matched` and `watch.timed_out`. Use the final `capture_id` with `get_capture` to see the last
 observation, even on timeout. Add `"output":"image"` to the watch to receive the preview in the same reply.
+For an English or Russian label on a Mac, see [choosing Sokol for a watch](#incremental-ocr).
 
 To see what changed **now**, call **`capture_window`** with a previous capture ID from this session.
 
@@ -142,11 +143,15 @@ field masked and automatic detection enabled.
 ```
 
 Masks are opaque black rectangles in full-resolution source pixels **before** the crop. Each of the
-1–128 masks must fit inside the source. Check the layout again if the window resizes.
+1–128 masks must fit inside the source. If a masked watch stops because the window size or display
+scale changed, check the positions before starting another watch. A layout change within the same
+bounds can also move sensitive text outside a mask.
 
-`auto` uses local OCR to cover lines matching likely secrets and categories selected in Privacy
-settings. It can miss text and does not detect faces or QR codes. Explicitly mask known private areas.
-Pixel comparisons and OCR watches use the masked image. Avoid masking the text you want to detect.
+`privacy.auto` scans the full original image for likely secrets and categories selected in
+Privacy settings. The scan uses the saved regular engine and languages, ignoring Sokol mode,
+per-request overrides and line hints. A failed scan stops the request. A successful scan can still
+miss text and does not detect faces or QR codes. Use explicit masks for known private areas.
+Pixel comparisons, OCR watches and text output use the masked pixels. Avoid masking the target label.
 
 Masking applies per request. Earlier files, captures and client messages remain intact. The macOS
 app relay passes unmasked pixels through an owner-only temporary file. The app removes the file name
@@ -164,18 +169,94 @@ bounds. Include `annotate` for a numbered preview.
 If the button is `e1`, repeat the query with `"element":"e1"` to capture it. References depend on the
 current layout and filters. Check `inspection.truncated`. Custom controls may have no accessibility entry.
 
-To locate drawn text in a stored frame, call **`ocr_image`**.
+## Read text with Sokol
+
+The [private Mac build](MACOS.md#private-sokol-build) accepts the same [engine choices](CLI.md#choosing-an-ocr-engine)
+as the CLI. Omit `engine` for saved preferences. Choose `"engine":"sokol"` to require English and
+Russian recognition with the bundled model, `"engine":"native"` for Vision or `"engine":"auto"`
+to allow Vision to handle other languages or uncertain frames. Check `engine` in the reply.
+
+To locate drawn text in a stored frame, call **`ocr_image`** with its `capture_id` or use `path`
+for a local file.
 
 ```json
-{"capture_id":"previous_capture_id","format":"words","query":"play"}
+{
+  "capture_id":"previous_capture_id",
+  "region":{"x":20,"y":80,"w":400,"h":60},
+  "engine":"sokol","format":"words","query":"play","profile":true
+}
 ```
 
-`query` matches a case-insensitive substring. Use `lines` for multiword labels. With `region`,
-boxes still refer to the full input image. Apple Vision accepts `"literal":true` to skip language
-correction for identifiers, and `"fast":true` for a model with fewer supported languages.
-Use the default accurate mode for Cyrillic, punctuation and exact labels. A pixel check helps distinguish
-isolated middle dots from bullets on flat, high-contrast backgrounds. For a native label, also check
-`inspect_window` if an exact transcription matters.
+- `query` matches a case-insensitive substring. Use `"format":"lines"` for multiword labels. Omit
+  `query` for tables. An explicit engine or line mode returns `engine` and `text` for the text
+  format, preserving empty reads. With no engine override, line mode, query or profile, text
+  results use the original plain text response.
+- OCR boxes use the original file or stored frame's full-resolution pixels. The example's
+  `region` limits recognition but preserves the original origin. If you stored a window crop,
+  add its `window_region` offset once to get window coordinates. Sokol estimates word boxes.
+- Only `ocr_image` accepts `"literal":true` and `"fast":true`. Literal mode skips Sokol's spacing
+  and script corrections or Vision's language correction. Fast mode selects Vision's smaller
+  language set. Leave it off for Cyrillic or exact punctuation.
+- `"line":true` treats the input as one tight line. It selects Sokol unless paired with
+  `"engine":"auto"`. Omit it for native OCR, full pages and tables.
+
+For text without a preview, set `"output":"text"` on `capture_window`, `capture_windows`,
+`capture_screen`, `capture_region`, `get_capture` or `watch_window`. Each accepts `engine` and
+`line` when reading text. Omit `since_id` on a text-only `capture_window` request.
+
+### Incremental OCR
+
+For a single status line, call **`watch_window`** once. Adjust the window-local crop to fit the label.
+
+```json
+{
+  "window":3812,"region":{"x":20,"y":80,"w":400,"h":60},
+  "engine":"sokol","line":true,"wait_for":{"text":"Готово","stable_ms":300},
+  "timeout_ms":15000,"output":"text","profile":true
+}
+```
+
+Text and error watches can use `engine` and `line` even with the default metadata reply. Each
+watch keeps its own OCR state for masked and cropped samples, including when `live` is false.
+`watch.ocr_runs` counts actual recognition calls. `watch.ocr_reuses` counts identical samples
+that skipped OCR. If the last sample was evaluated, `watch.engine` names its recognizer.
+A timeout can leave the final sample unevaluated. Always check `watch.matched`.
+
+For repeated reads of a changing panel, call **`capture_window`** with a stable crop in the
+[same live stream](#live-frames-and-permissions).
+
+```json
+{
+  "window":3812,"live":true,"region":{"x":20,"y":80,"w":640,"h":360},
+  "output":"text","engine":"sokol","profile":true
+}
+```
+
+Sokol can reread affected areas and reuse unchanged lines. On an unmasked ScreenCaptureKit stream
+it can discount widespread one-level RGB rounding noise for OCR. The profile keeps raw
+`changed_pixels`, discounted `ignored_pixels` and `noise_only_frames` separate. Masked views,
+privacy scans and visual diffs do not use this OCR optimization. Any change in single-line mode
+rereads the whole line. For both watches and streams, incremental recognition applies to views up
+to 9,437,184 pixels (4096 × 2304 by area). Larger views still support full OCR.
+
+Only the latest unmasked live capture can update the stream's OCR state. Keep the same view,
+settings and options. The stream holds one OCR reference for up to 10 seconds of OCR inactivity.
+Older IDs and masked live captures use independent reads unless a cached result is available.
+
+### Read an OCR profile
+
+| Field | What it measures |
+|---|---|
+| `profile.readback_skipped` | A live capture reused pixels. A fresh capture ID can still refer to the same `stream.sequence`. |
+| `profile.cache_hit` or `profile.ocr_hit` | `ocr_image` or text delivery reused a recognition result. Changing only the query or format can reuse it. |
+| `profile.active_device` | Sokol's active compute backend when reported. `model_step` identifies the embedded weights. A cache hit can omit it. |
+| `profile.incremental` | Work for Sokol results. Check `full_frames`, `partial_frames`, `unchanged_frames`, `regions` and `reused_lines`. A watch aggregates these counts. |
+| `profile.ocr_ms` | Recognition time. For a watch returning text, this includes both `watch_ocr_ms` and `delivery_ocr_ms`. |
+
+For `ocr_image`, `source_ms` includes loading and any privacy scan. Compare it with `ocr_ms` and
+the overall `total_ms`. Within `incremental`, compare `read_pixels` with `source_pixels`. The reader
+can include context around `changed_pixels` or retry a frame. Counts exclude exact cache hits and frames
+answered by Vision. For end-to-end timing include [delivery](#measure-processing-and-delivery-separately).
 
 ## Keep a baseline
 
@@ -204,8 +285,9 @@ watch may have replied in between. `encoded_bytes` includes the JSON-RPC reply a
 `serialize_ms` measures JSON serialization and `write_ms` covers writing and flushing stdout.
 Measure end-to-end latency at the client through receipt and decoding.
 
-### Example on a background Retina window
+### Historical baseline for 0.3.1 and 0.4.0
 
+Both public versions predate Sokol. The OCR rows below measure Vision and the capture cache.
 These are local measurements on one Apple Silicon Mac running macOS 27.2.1. A client timed stdio
 requests through Codex app-server 0.180.0, from sending the request until receiving the complete
 response line. Both versions used the same 1340 × 764 AppKit panel and full-size PNG previews.
@@ -224,7 +306,7 @@ Values are warm medians of nine calls for capture and enumeration, seven for OCR
 
 The first stream read took 91–105 ms. Subsequent reads return the latest available surface and
 can repeat a sequence number. The changing window produced eight distinct sequences in nine reads.
-Fast OCR can lose punctuation or misread symbols. Accurate OCR still costs roughly as much as before.
+Vision Fast could lose punctuation or misread symbols on this panel.
 The faster PNG encoder increased the static snapshot response from 64 to 148 kB on this panel.
 
 A second panel changed a loading label to PLAY and checked a box. A single watch with a 140 ms

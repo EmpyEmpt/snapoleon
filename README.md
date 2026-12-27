@@ -190,7 +190,7 @@ Full reference: [docs/CLI.md](docs/CLI.md).
 
 | | Status |
 |---|---|
-| macOS 14+ | Primary platform. Tested on macOS 27 on Apple Silicon. Capture uses ScreenCaptureKit, OCR uses Apple Vision. |
+| macOS 14+ | Primary platform. Tested on macOS 27 on Apple Silicon. Capture uses ScreenCaptureKit. This branch adds [Sokol OCR](docs/MACOS.md#private-sokol-build) alongside Apple Vision. |
 | Windows 10 1809+ / 11 | Window-only screenshots require Windows 10 1903 or newer. Tested on Windows 11 x64. The Arm build is compiled and packaged but not tested on hardware yet. |
 | Linux | X11 and Wayland (through the desktop portals). Built and checked continuously; real-desktop testing is limited. Recording needs `ffmpeg`. |
 
@@ -198,6 +198,9 @@ Something not working on your setup? Please [open an issue](https://github.com/E
 the output of `snapoleon doctor`.
 
 ## Build from source
+
+This private branch needs the [sibling Sokol checkout](docs/MACOS.md#private-sokol-build).
+The public clone below builds the standard release without Sokol.
 
 You need Rust 1.95 or newer and `nasm`. Linux also needs a few development packages, listed in the
 [install guide](docs/INSTALL.md#building-on-linux).

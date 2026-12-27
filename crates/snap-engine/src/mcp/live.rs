@@ -13,13 +13,19 @@ use std::{
 
 use parking_lot::Mutex;
 use snap_capture::WindowInfo;
-use snap_core::{Capture, CaptureContext, CaptureKind, Error, Rect, Result, capture::tidy_title, t, tf};
+use snap_core::{Capture, CaptureContext, CaptureId, CaptureKind, Error, Rect, Result, capture::tidy_title, t, tf};
+use snap_ocr::OcrSession;
 use snap_record::WindowStream;
 
 pub(super) const IDLE_MS: u64 = 10_000;
 const IDLE: Duration = Duration::from_millis(IDLE_MS);
 const MAX_STREAMS: usize = 4;
 const RECHECK: Duration = Duration::from_millis(500);
+
+/// Limit the extra packed RGBA copy to 36 MiB per stream or watch. Larger views still get full OCR.
+pub(super) fn fits_ocr_history(width: u32, height: u32) -> bool {
+    u64::from(width) * u64::from(height) <= 4096 * 2304
+}
 
 // A fresh surface number alone cannot identify a window move or a restarted stream.
 // Each watch remembers its own mapping revision, even if another reader got here first.
@@ -39,11 +45,27 @@ pub(super) struct Sample {
     pub reused: bool,
 }
 
+/// The store owns the actual pixels. Looking up an expired capture simply forces a fresh readback.
+#[derive(Clone)]
+pub(super) struct Reference {
+    pub id: CaptureId,
+    pub displayed_at: Instant,
+    cursor: Cursor,
+}
+
 struct Active {
     revision: u64,
     target: WindowInfo,
     stream: WindowStream,
     last_used: Instant,
+    latest_capture: Option<Reference>,
+    ocr: Option<LiveOcr>,
+}
+
+struct LiveOcr {
+    view: (Rect, Option<Rect>),
+    last_used: Instant,
+    session: OcrSession,
 }
 
 enum Slot {
@@ -64,7 +86,7 @@ struct Pool {
     reaping: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Streams(Arc<Mutex<Pool>>);
 
 impl Streams {
@@ -97,14 +119,72 @@ impl Streams {
         Ok(entry)
     }
 
-    pub(super) fn sample(&self, window: &WindowInfo) -> Result<Sample> {
-        self.sample_changed(window, None)?.ok_or_else(unavailable)
+    pub(super) fn reference(&self, window: &WindowInfo) -> Option<Reference> {
+        let entry = self.0.lock().entries.iter().find(|e| e.id == window.id).cloned()?;
+        let slot = entry.slot.try_lock()?;
+        let Slot::Running(active) = &*slot else { return None };
+        active.latest_capture.clone()
+    }
+
+    /// An ordinary call creates a new capture ID even when it can share the previous pixels.
+    pub(super) fn sample(&self, window: &WindowInfo, reuse: Option<(&Reference, &CaptureId)>) -> Result<Option<Sample>> {
+        self.read(window, reuse.map(|(r, _)| r.cursor), reuse.map(|(_, id)| id))
+    }
+
+    /// Only the current capture may advance the stream's OCR state. Older IDs, including
+    /// those from a previous stream on the same window, are read independently.
+    pub(super) fn with_ocr<T>(
+        &self,
+        window: &WindowInfo,
+        capture_id: &str,
+        screen_rect: Rect,
+        region: Option<Rect>,
+        recognize: impl FnOnce(&mut OcrSession) -> Result<T>,
+    ) -> Option<Result<T>> {
+        let area = region.unwrap_or(screen_rect);
+        if !fits_ocr_history(area.w, area.h) {
+            return None;
+        }
+        let entry = self.0.lock().entries.iter().find(|e| e.id == window.id).cloned()?;
+        let current = |active: &Active| {
+            active.latest_capture.as_ref().is_some_and(|capture| capture.id.0 == capture_id)
+                && active.target.pid == window.pid
+                && active.last_used.elapsed() < IDLE
+        };
+        let view = (screen_rect, region);
+        // Never hold the pool or the stream lock across recognition. A simultaneous grab,
+        // stop or expiration can retire this state while the original request completes.
+        let mut session = {
+            let mut slot = entry.slot.try_lock()?;
+            let Slot::Running(active) = &mut *slot else { return None };
+            if !current(active) {
+                return None;
+            }
+            active.ocr.take().filter(|o| o.view == view && o.last_used.elapsed() < IDLE).map(|o| o.session).unwrap_or_default()
+        };
+        let result = recognize(&mut session);
+        // Auto can return Vision text while retaining a valid Sokol reference.
+        // The next frame must pass the confidence check again before using Sokol's result.
+        if result.is_ok()
+            && session.has_history()
+            && let Some(mut slot) = entry.slot.try_lock()
+            && let Slot::Running(active) = &mut *slot
+            && current(active)
+        {
+            active.ocr = Some(LiveOcr { view, last_used: Instant::now(), session });
+        }
+        Some(result)
     }
 
     /// Pass None to start. An unchanged picture and mapping avoid even a GPU readback.
     /// A stopped watch must not silently reopen a stream on its next timer tick.
     pub(super) fn sample_changed(&self, window: &WindowInfo, previous: Option<Cursor>) -> Result<Option<Sample>> {
-        let reservation = self.reserve(window.id, previous.is_some())?;
+        self.read(window, previous, None)
+    }
+
+    fn read(&self, window: &WindowInfo, previous: Option<Cursor>, reuse_id: Option<&CaptureId>) -> Result<Option<Sample>> {
+        let continuing = previous.is_some() && reuse_id.is_none();
+        let reservation = self.reserve(window.id, continuing)?;
         let mut slot = reservation.slot.lock();
         // Leave the slot closed on any error, including a failed identity check.
         let existing = match std::mem::replace(&mut *slot, Slot::Closed) {
@@ -119,7 +199,7 @@ impl Streams {
         let reused = existing.is_some();
         let mut entry = match existing {
             Some(entry) => entry,
-            None if previous.is_some() => return Err(unavailable()),
+            None if continuing => return Err(unavailable()),
             None => {
                 let stream = WindowStream::open(window.id, window.pid).map_err(stream_error)?;
                 Box::new(Active {
@@ -127,6 +207,8 @@ impl Streams {
                     target: window.clone(),
                     stream,
                     last_used: Instant::now(),
+                    latest_capture: None,
+                    ocr: None,
                 })
             }
         };
@@ -150,12 +232,19 @@ impl Streams {
         }
         let revision = entry.revision;
         entry.last_used = Instant::now();
-        *slot = Slot::Running(entry);
-        drop(slot);
-
-        let Some(frame) = picture else { return Ok(None) };
+        let Some(frame) = picture else {
+            if let Some(id) = reuse_id {
+                entry.latest_capture.as_mut().ok_or_else(unavailable)?.id.clone_from(id);
+            }
+            *slot = Slot::Running(entry);
+            return Ok(None);
+        };
         let rect = Rect::new(current.rect.x, current.rect.y, frame.image.width(), frame.image.height());
         let mut capture = Capture::new(CaptureKind::Window, frame.image, rect, frame.scale_factor);
+        let cursor = Cursor { sequence: frame.sequence, revision };
+        entry.latest_capture = Some(Reference { id: capture.id.clone(), displayed_at: frame.displayed_at, cursor });
+        *slot = Slot::Running(entry);
+        drop(slot);
         let age_ms = frame.displayed_at.elapsed().as_millis() as u64;
         capture.taken_at_ms = capture.taken_at_ms.saturating_sub(age_ms as i64);
         capture.context = CaptureContext {
@@ -165,7 +254,7 @@ impl Streams {
             ..CaptureContext::default()
         };
         capture.window = Some(Box::new(current));
-        Ok(Some(Sample { capture, source: "sck_stream", age_ms, cursor: Cursor { sequence: frame.sequence, revision }, reused }))
+        Ok(Some(Sample { capture, source: "sck_stream", age_ms, cursor, reused }))
     }
 
     /// The stdio reader can stay blocked forever after one request, so expire even with no traffic.
@@ -178,10 +267,12 @@ impl Streams {
                 let mut pool = pool.lock();
                 pool.entries.retain(|entry| {
                     let Some(mut slot) = entry.slot.try_lock() else { return true };
-                    match &*slot {
+                    match &mut *slot {
                         Slot::Opening => true,
                         Slot::Closed => false,
                         Slot::Running(active) => {
+                            // A stream still serving previews need not retain the last OCR frame.
+                            active.ocr.take_if(|o| o.last_used.elapsed() >= IDLE);
                             let idle = active.last_used.elapsed();
                             if active.stream.is_running() && idle < IDLE && (idle < RECHECK || validate(&active.target).is_ok()) {
                                 return true;

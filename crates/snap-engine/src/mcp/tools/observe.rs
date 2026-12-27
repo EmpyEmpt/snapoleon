@@ -1,8 +1,75 @@
 //! Exact window grabs and time-limited observations. No switch to desktop pixels on failure.
 use super::*;
+use snap_core::settings::OcrSettings;
+use snap_ocr::{OcrOptions, OcrResult, OcrSession, OcrUpdateStats};
+
+/// Numeric work totals only. Never include a transcript or a recognized fragment in profiling.
+#[derive(Default, serde::Serialize)]
+struct IncrementalProfile {
+    full_frames: usize,
+    partial_frames: usize,
+    unchanged_frames: usize,
+    noise_only_frames: usize,
+    source_pixels: u64,
+    changed_pixels: u64,
+    ignored_pixels: u64,
+    read_pixels: u64,
+    regions: usize,
+    reused_lines: usize,
+}
+
+impl IncrementalProfile {
+    fn record(&mut self, image: &RgbaImage, stats: OcrUpdateStats) {
+        if stats.unchanged {
+            self.unchanged_frames += 1;
+        } else if stats.regions == 0 {
+            self.noise_only_frames += 1;
+        } else if stats.full {
+            self.full_frames += 1;
+        } else {
+            self.partial_frames += 1;
+        }
+        self.source_pixels += u64::from(image.width()) * u64::from(image.height());
+        self.changed_pixels += stats.changed_pixels;
+        self.ignored_pixels += stats.ignored_pixels;
+        self.read_pixels += stats.read_pixels;
+        self.regions += stats.regions;
+        self.reused_lines += stats.reused_lines;
+    }
+}
 
 impl Tools {
+    pub(super) fn recognize_frame(
+        &self,
+        frame: &Frame,
+        region: Option<Rect>,
+        image: &Arc<RgbaImage>,
+        settings: &OcrSettings,
+        options: OcrOptions,
+    ) -> Result<(OcrResult, Option<Value>)> {
+        // A mask applies to just this request. A watch has its own private session, below.
+        if frame.details.get("stream").is_some()
+            && frame.details.get("privacy").is_none()
+            && frame.details.get("watch").is_none()
+            && let (Some(window), Some(rect)) = (frame.window.as_deref(), frame.screen_rect)
+            && let Some(result) = self.streams.with_ocr(window, &frame.id, rect, region, |session| {
+                let result = session.recognize_stream(image, settings, options)?;
+                let profile = session.stats().map(|stats| {
+                    let mut totals = IncrementalProfile::default();
+                    totals.record(image, stats);
+                    json!(totals)
+                });
+                Ok((result, profile))
+            })
+        {
+            return result;
+        }
+        Ok((snap_ocr::recognize_shared(image, settings, options)?, None))
+    }
+
     pub(super) fn prepare(&self, mut cap: Capture, region: Option<Rect>, policy: &mut privacy::Privacy) -> Result<Frame> {
+        // The first privacy scan can wait for OCR model compilation.
+        let layout = render::Layout::snapshot(Some(cap.screen_rect));
         let report = policy.apply(&self.engine, &mut cap.image)?;
         if policy.enabled() {
             cap.context = Default::default();
@@ -23,7 +90,7 @@ impl Tools {
         if let Some(r) = region {
             details["window_region"] = json!(r);
         }
-        Ok(Frame::new(cap.id.0, Arc::new(cap.image), Some(cap.screen_rect), cap.window, cap.scale_factor, details))
+        Ok(Frame::new(cap.id.0, Arc::new(cap.image), Some(cap.screen_rect), cap.window, cap.scale_factor, layout, details))
     }
 
     fn prepare_stream(&self, sample: live::Sample, region: Option<Rect>, policy: &mut privacy::Privacy) -> Result<Frame> {
@@ -32,6 +99,20 @@ impl Tools {
         frame.details["stream"] =
             json!({"sequence":sample.cursor.sequence,"reused":sample.reused,"age_at_read_ms":sample.age_ms,"idle_ms":live::IDLE_MS});
         Ok(frame)
+    }
+
+    fn stream_reference(&self, window: &WindowInfo, region: Option<Rect>) -> Option<(live::Reference, Arc<Frame>, CaptureId)> {
+        let last = self.streams.reference(window)?;
+        let frame = self.store.get(&last.id.0)?;
+        if !frame.window.as_deref().is_some_and(|w| w.id == window.id && w.pid == window.pid)
+            || frame.details.get("stream").is_none()
+            || frame.details.get("privacy").is_some()
+            || frame.details.get("watch").is_some()
+            || frame.details["window_region"] != json!(region)
+        {
+            return None;
+        }
+        Some((last, frame, CaptureId::new()))
     }
 
     pub(super) fn capture(&self, request: CaptureRequest, args: &Value) -> Result<Output> {
@@ -45,10 +126,27 @@ impl Tools {
         let mut frame = if live {
             let window = resolve(args)?;
             profile["enumerate_ms"] = json!(ms(start));
-            let t = Instant::now();
-            let sample = self.streams.sample(&window)?;
-            profile["grab_ms"] = json!(ms(t));
-            self.prepare_stream(sample, region, &mut policy)?
+            let tick = Instant::now();
+            let reuse = if policy.enabled() { None } else { self.stream_reference(&window, region) };
+            let sample = self.streams.sample(&window, reuse.as_ref().map(|(last, _, id)| (last, id)))?;
+            profile["grab_ms"] = json!(ms(tick));
+            profile["readback_skipped"] = json!(sample.is_none());
+            if let Some(sample) = sample {
+                self.prepare_stream(sample, region, &mut policy)?
+            } else {
+                // Permission, sequence, identity and mapping were rechecked by the native read.
+                // Keep the original display time, but issue a fresh ID with its own pin lifetime.
+                let (last, prior, id) = reuse.ok_or_else(|| Error::invalid(t("stream.unavailable")))?;
+                let mut frame = Arc::unwrap_or_clone(prior);
+                frame.id = id.0;
+                frame.details["capture_id"] = json!(frame.id);
+                if let Some(fields) = frame.details.as_object_mut() {
+                    fields.remove("pin_seconds");
+                }
+                frame.details["stream"]["reused"] = json!(true);
+                frame.details["stream"]["age_at_read_ms"] = json!(last.displayed_at.elapsed().as_millis() as u64);
+                frame
+            }
         } else {
             let cap = agent::observe(&self.engine, &request)?;
             profile["grab_ms"] = json!(ms(start));
@@ -64,8 +162,10 @@ impl Tools {
             frame.details["pin_seconds"] = json!(ttl);
         }
         let frame = Arc::new(frame);
-        self.store.put(frame.clone(), pin)?;
-        self.deliver(&frame, args, before.as_deref(), if before.is_some() { "changes" } else { "image" }, &[], profile)
+        let pending = self.store.put(&frame, pin)?;
+        let output = self.deliver(&frame, args, before.as_deref(), if before.is_some() { "changes" } else { "image" }, &[], profile)?;
+        pending.commit();
+        Ok(output)
     }
 
     pub(super) fn batch(&self, args: &Value) -> Result<Output> {
@@ -97,7 +197,7 @@ impl Tools {
             jobs.into_iter().map(|j| j.join().map_err(|_| Error::invalid(t("observe.batch")))?).collect::<Result<Vec<_>>>()
         })?;
         let frames: Vec<_> = shots.iter().map(|(f, _)| f.clone()).collect();
-        self.store.put_many(&frames, pin)?;
+        let pending = self.store.put_many(&frames, pin)?;
         let mut results = Vec::new();
         let mut blocks = Vec::new();
         for (frame, profile) in shots {
@@ -112,13 +212,31 @@ impl Tools {
         let mut out = Output::data(data);
         blocks.append(&mut out.content);
         out.content = blocks;
+        pending.commit();
         Ok(out)
     }
 
     pub(super) fn watch_window(&self, args: &Value, cancelled: &AtomicBool) -> Result<Output> {
         let opts = watch::parse(args)?;
+        let ocr_options = super::ocr::options(args)?;
+        let ocr_settings = self.engine.settings().ocr;
         let region = render::region(args)?;
         let mut policy = privacy::Privacy::parse(&self.engine, args)?;
+        // Masks are window-local, in the first actual capture's pixels. A crop can
+        // conceal a resize, and moving between displays can change only the DPI.
+        let manual_masks = policy.has_manual_masks();
+        let mut mask_mapping = None;
+        let mut check_mapping = |cap: &Capture| -> Result<()> {
+            if manual_masks {
+                let window = cap.window.as_deref().ok_or_else(|| Error::invalid(t("observe.identity")))?;
+                let dpi = window.mapping.as_ref().map(|m| (m.window_dpi, m.monitor.map(|(_, dpi)| dpi)));
+                let current = (cap.image.dimensions(), window.rect.size(), cap.scale_factor, dpi);
+                if !cap.scale_factor.is_finite() || cap.scale_factor <= 0. || *mask_mapping.get_or_insert(current) != current {
+                    return Err(Error::Policy(t("mcp.privacy.mapping_changed").into_owned()));
+                }
+            }
+            Ok(())
+        };
         let pin = pin_seconds(args)?;
         let start = Instant::now();
         let may_stream = cfg!(target_os = "macos") && agent::can_read_screen();
@@ -142,6 +260,10 @@ impl Tools {
         let mut process_ms = 0.;
         let mut ocr_ms = 0.;
         let mut last_ocr = None;
+        // Only prepared (masked and cropped) pixels from this watch can enter its session.
+        let mut session = OcrSession::default();
+        let unmasked_stream = std::cell::Cell::new(false);
+        let mut incremental = None;
         let changes = args["output"] == "changes" || args["return"] == "changes";
         let result = watch::run(
             &opts,
@@ -171,6 +293,7 @@ impl Tools {
                 };
                 let frame = if let Some(sample) = sample {
                     grab_ms += ms(tick);
+                    check_mapping(&sample.capture)?;
                     self.prepare_stream(sample, region, &mut policy)?
                 } else {
                     let cap = match relayed.take() {
@@ -181,11 +304,13 @@ impl Tools {
                     if !cap.window.as_ref().is_some_and(|w| w.id == window.id && w.pid == window.pid && !w.minimized) {
                         return Err(Error::invalid(t("observe.identity")));
                     }
+                    check_mapping(&cap)?;
                     self.prepare(cap, region, &mut policy)?
                 };
                 if let Some(prior) = &before {
                     compatible(prior, &frame)?;
                 }
+                unmasked_stream.set(frame.details.get("stream").is_some() && frame.details.get("privacy").is_none());
                 let frame = Arc::new(frame);
                 if first.is_none() && changes && before.is_none() {
                     first = Some(frame.clone());
@@ -196,8 +321,21 @@ impl Tools {
             },
             |pixels| {
                 let t = Instant::now();
-                let result = self.engine.ocr(pixels)?;
+                let result = if live::fits_ocr_history(pixels.width(), pixels.height()) {
+                    if unmasked_stream.get() {
+                        session.recognize_stream(pixels, &ocr_settings, ocr_options)?
+                    } else {
+                        session.recognize_shared(pixels, &ocr_settings, ocr_options)?
+                    }
+                } else {
+                    // Release the previous reference before reading a newly enlarged window.
+                    session = OcrSession::default();
+                    snap_ocr::recognize_shared(pixels, &ocr_settings, ocr_options)?
+                };
                 ocr_ms += ms(t);
+                if let Some(stats) = session.stats() {
+                    incremental.get_or_insert_with(IncrementalProfile::default).record(pixels, stats);
+                }
                 let text = result.text();
                 last_ocr = Some(Arc::new(result));
                 Ok(text)
@@ -213,6 +351,7 @@ impl Tools {
         if cancelled.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
+        drop(previous);
         let mut frame = Arc::unwrap_or_clone(result.frame);
         let mut history = Vec::new();
         let mut keep = Vec::new();
@@ -226,21 +365,36 @@ impl Tools {
             }
         }
         frame.details["watch"] = result.details;
+        // A frame arriving after the deadline has no OCR result, even if an earlier sample did.
+        let last_ocr = last_ocr.filter(|_| frame.details["watch"].get("text_present").is_some());
+        if let Some(ocr) = &last_ocr {
+            frame.details["watch"]["engine"] = json!(ocr.engine);
+            crate::profile_ocr_device(&mut timings, ocr);
+        }
         if !history.is_empty() {
             frame.details["watch"]["recent"] = Value::Array(history);
         }
         let frame = Arc::new(frame);
         keep.push(frame.clone());
-        self.store.put_many(&keep, pin)?;
-        if let Some(ocr) = last_ocr.filter(|_| frame.details["watch"].get("text_present").is_some()) {
-            let key = super::ocr::ocr_key(None, &self.engine.settings().ocr, Default::default());
+        let pending = self.store.put_many(&keep, pin)?;
+        if let Some(ocr) = last_ocr {
+            let key = super::ocr::ocr_key(None, &ocr_settings, ocr_options);
             self.store.cache_ocr(&frame.id, key, ocr);
         }
         timings["grab_ms"] = json!(grab_ms);
         timings["ocr_ms"] = json!(ocr_ms);
+        timings["watch_ocr_ms"] = json!(ocr_ms);
+        if let Some(profile) = incremental {
+            timings["incremental"] = json!(profile);
+        }
         timings["process_ms"] = json!(process_ms);
         let reference = if changes { before.as_deref().or(first.as_deref()) } else { None };
-        self.deliver(&frame, args, reference, "metadata", &[], timings)
+        let output = self.deliver(&frame, args, reference, "metadata", &[], timings)?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        pending.commit();
+        Ok(output)
     }
 }
 

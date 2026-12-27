@@ -44,6 +44,12 @@ pub(super) struct Options {
     recent_frames: usize,
 }
 
+impl Options {
+    pub(super) fn uses_ocr(&self) -> bool {
+        matches!(self.condition, Condition::TextAppears | Condition::TextDisappears | Condition::Error)
+    }
+}
+
 pub(super) struct Outcome {
     pub frame: Arc<Frame>,
     pub details: Value,
@@ -225,7 +231,7 @@ pub(super) fn run(
     baseline: Option<Arc<RgbaImage>>,
     cancelled: impl Fn() -> bool,
     mut sample: impl FnMut() -> Result<Arc<Frame>>,
-    mut ocr: impl FnMut(&RgbaImage) -> Result<String>,
+    mut ocr: impl FnMut(&Arc<RgbaImage>) -> Result<String>,
     mut dialog: impl FnMut() -> Result<Option<Value>>,
 ) -> Result<Outcome> {
     use Condition::*;
@@ -236,6 +242,7 @@ pub(super) fn run(
     let mut samples = 0usize;
     let mut previous_ocr = None;
     let mut ocr_runs = 0usize;
+    let mut ocr_reuses = 0usize;
     let mut text_present = false;
     let mut anchor = baseline;
     let mut original = None;
@@ -280,14 +287,25 @@ pub(super) fn run(
             }
             TextAppears | TextDisappears | Error => {
                 if previous_ocr.as_ref().is_none_or(|last| !Arc::ptr_eq(last, &image) && last != &image) {
+                    // A large snapshot can take time to compare even after the grab completed.
+                    check()?;
+                    if Instant::now() >= deadline {
+                        since = None;
+                        previous_ocr = None;
+                        break (frame, at, false);
+                    }
                     let recognized = ocr(&image)?;
                     ocr_runs += 1;
                     text_present = match &options.text {
                         Some(needle) => normalize(&recognized).contains(needle),
                         None => looks_like_error(&recognized),
                     };
-                    previous_ocr = Some(image.clone());
+                } else {
+                    ocr_reuses += 1;
                 }
+                // A new surface can have identical pixels. Keep its Arc so the next
+                // unchanged stream tick can skip even the byte comparison.
+                previous_ocr = Some(image);
                 text_present != (options.condition == TextDisappears)
             }
             Dialog => {
@@ -330,6 +348,9 @@ pub(super) fn run(
     }
     if previous_ocr.is_some() {
         details["text_present"] = json!(text_present);
+    }
+    if options.uses_ocr() {
+        details["ocr_reuses"] = json!(ocr_reuses);
     }
     if let Some(found) = dialog_found {
         details["dialog"] = found;

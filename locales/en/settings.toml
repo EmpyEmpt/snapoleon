@@ -836,6 +836,7 @@ desc = "Optional. Used where no built-in encoder exists."
 [settings.text_ai]
 available = "Available"
 unavailable = "Not available"
+sokol_included = "Included"
 check_again = "Check again"
 testing = "Testing…"
 ai_disabled = "AI features are turned off by your administrator."
@@ -850,6 +851,8 @@ ai = "AI"
 
 [settings.text_ai.engine]
 auto = "Automatic"
+sokol_auto = "Sokol + Vision"
+sokol = "Sokol OCR"
 native = "System engine"
 tesseract = "Tesseract"
 ocrs = "Built-in"
@@ -857,11 +860,16 @@ ocrs = "Built-in"
 [settings.text_ai.ocr_engine]
 label = "Recognition engine"
 desc = "Automatic uses the system engine and falls back to the others."
+with_sokol = "Automatic tries Apple Vision first. Choose Sokol OCR for English and Russian."
+sokol_auto = "Sokol OCR reads English and Russian. Vision handles other languages and uncertain results. Redaction uses “{engine}”."
+sokol_vision = "Vision reads the whole image. To use Sokol OCR first, select only English, Russian or both. Redaction uses “{engine}”."
+sokol_only = "Sokol OCR runs on this Mac without switching to Vision. Redaction uses “{engine}”."
 
 [settings.text_ai.ocr_languages]
 label = "Languages"
 desc = "Pick the languages you read. They help the engine choose the right alphabet."
 system = "No language selected: the languages of your user profile are used."
+sokol = "English and Russian"
 
 [settings.text_ai.tesseract_path]
 label = "Tesseract program"

@@ -79,10 +79,15 @@ format = "Output format (default: from --out, else from settings)"
 out = "Write the video here"
 
 [cli.arg.ocr]
+region = "Read a rectangle in image pixels. Boxes keep the original image origin"
+literal = "Skip script and spacing correction in Sokol or language correction in Vision"
 input = 'Image file, or "-" to read the image from stdin'
+engine = "Override OCR settings for this image. native uses system OCR, sokol reads English and Russian regardless of saved languages, auto respects language preferences"
+line = "Read a single tightly cropped line. Selects Sokol unless --engine auto is set"
+profile = "Include loading, OCR and total times in milliseconds (implies --json)"
 markdown = "Print a table as Markdown"
 tsv = "Print a table as tab-separated values"
-json = "Print lines, words and boxes as JSON"
+json = "Print lines, words and boxes as JSON. Sokol estimates word bounds"
 
 [cli.arg."qr.decode"]
 input = 'Image file, or "-" to read the image from stdin'
@@ -149,6 +154,8 @@ signature = "Signature"
 host_app = "Started from"
 on_path = "On PATH"
 portable = "Portable"
+sokol_model = "Sokol model step"
+sokol_compiled = "Sokol OCR included"
 app = "Snapoleon app"
 app_running = "running, pid {pid}, version {version}"
 app_unknown = "running, but it does not answer status requests (an older version?)"

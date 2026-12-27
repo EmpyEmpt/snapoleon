@@ -43,7 +43,7 @@ for it and sets `$LASTEXITCODE`. Desktop shortcuts use `snapoleon-gui.exe` to la
 |---|---|
 | `snapoleon capture` | Capture a region, window, monitor or full screen; optionally run a pipeline and print or copy the result. |
 | `snapoleon record` | Start or stop a screen recording. |
-| `snapoleon ocr <image>` | Recognize text in an image. |
+| `snapoleon ocr <image>` | [Read text](#choosing-an-ocr-engine) from an image or stdin. |
 | `snapoleon qr decode <image>` / `qr encode <text>` | Decode QR codes and barcodes, or draw a QR code. |
 | `snapoleon upload <file>` | Upload a file to a configured destination and print the link. |
 | `snapoleon pin <image>` | Show an image as an always-on-top pin. |
@@ -58,12 +58,66 @@ for it and sets `$LASTEXITCODE`. Desktop shortcuts use `snapoleon-gui.exe` to la
 | `snapoleon quit` | Quit the running app (does nothing when it is not running). |
 | `snapoleon url <snapoleon://...>` | Handle a `snapoleon://` URL (used by the OS URL scheme registration). |
 
+## Choosing an OCR engine
+
+The [private Mac build](MACOS.md#private-sokol-build) includes Sokol, an on-device recognizer for
+English and Russian. To check a specific executable, run `snapoleon doctor --json` and look for
+`ocr.sokol_compiled`. This checks the build without loading the model. To verify a read, inspect
+`engine` in the OCR result.
+
+```sh
+snapoleon ocr panel.png --engine sokol --json
+snapoleon ocr panel.png --region 24,60,320,36 --line --literal --json
+snapoleon ocr panel.png --engine native --json
+snapoleon ocr panel.png --engine auto --profile
+snapoleon ocr - --line --profile < status-line.png
+```
+
+| Request | Behavior |
+|---|---|
+| Omit `--engine` | Use the saved [Recognition engine](MACOS.md#desktop-ocr-settings). A fresh profile uses **Automatic**, which tries system OCR first. |
+| `--engine sokol` | Require the embedded bilingual model regardless of the language list. A blank read stays empty. An unavailable or failed engine returns an error. |
+| `--engine native` | Require system OCR, Apple Vision on macOS or Windows.Media.Ocr on Windows. Linux has no native backend. |
+| `--engine auto` | On a Mac, try Sokol for English and Russian. Use Vision for other language preferences, a failed or empty read, or any uncertain line. Windows uses system OCR and Linux uses local Tesseract. |
+
+The override lasts for one request. On a Mac, `auto` checks the **entire** selected language list, or
+the macOS preferred languages if no selection is saved. An additional language such as French sends
+the whole image to Vision, even when the visible text is English. Check for `"engine":"sokol"` or
+`"engine":"vision"` in the result. For Sokol, `language` is `"en,ru"`, the model's alphabet.
+
+Use `--region x,y,w,h` for one rectangle inside the source image. Both line and word boxes keep the original image origin.
+Use `--literal` to skip Sokol script and spacing corrections or Vision language correction.
+Use `--line` only when the image or region contains a single line. It skips page detection and
+selects Sokol even if the desktop uses another engine. Pair it with `--engine auto` to allow a
+fallback. It conflicts with `--engine native`. Omit both `--line` and `--profile` for `--markdown`
+or `--tsv` tables. Word boxes from Sokol are estimates in original image pixels.
+
+`--profile` implies JSON. Inside `profile`, `source_ms` covers reading and decoding the image.
+`ocr_ms` includes recognition and any first-use model setup. `total_ms` covers both and result
+preparation, excluding process startup and stdout delivery. For Sokol, `active_device` identifies
+the selected compute backend. `model_step` identifies the embedded weights. Each CLI invocation starts a new process. Use [MCP](MCP.md#incremental-ocr) for
+repeated observations with a shared model and incremental recognition.
+
+### OCR in redaction pipelines
+
+Put **AutoRedact before Save, Upload, Copy or Notify** when the original must stay private.
+AutoRedact uses the saved regular recognizer, even when Sokol is selected for reading.
+Recognition can miss sensitive content. Review pixels before sharing.
+
+After a mask is applied, Snapoleon discards earlier transcripts, translations, codes, file
+references and links from the result. A pending editable document is flattened onto its
+masked image. A subsequent Save or Upload attaches the new output. A failed scan cancels
+history insertion. If the scan finds no matches, existing outputs remain available.
+Files, uploaded copies, notifications and clipboard actions already produced earlier in
+the pipeline cannot be recalled by a later mask.
+
 ## Coordinates
 
 Capture inputs and screen rectangles are in **physical pixels** of the virtual desktop, with the origin at the top-left of the
 primary monitor; monitors to its left or above have negative coordinates. `snapoleon list monitors` prints each
-monitor's rectangle and scale factor. On macOS, where other tools use points, divide by the monitor's scale factor
-(2 on a Retina display) to convert.
+monitor's rectangle and scale factor. On macOS, convert offsets relative to the relevant monitor using its scale, then add its origin in points.
+For MCP captures, use `coordinates.macos_points` and the per-display mapping when available. A window
+can span displays with different backing scales.
 
 ```sh
 snapoleon list monitors                    # 0  Built-in Retina Display  0,0,3024,1964  2x  primary
@@ -117,12 +171,12 @@ the text. These take `--json` for the full result:
 | Command | JSON |
 |---|---|
 | `capture ... --json` | `id`, `file`, `url`, `short_url`, `delete_url`, `text`, `codes`, `width`, `height`, `screen_rect`, `window` when available |
-| `ocr <image> --json` | `text`, `engine`, `lines` with words and boxes in image pixels |
+| `ocr <image> --json` | `text`, `engine`, `language`, `lines` with words and boxes in image pixels, optional `profile` |
 | `qr decode <image> --json` | `format`, `text` and the box of each code |
 | `history search --json` | the library entries |
 | `pipeline list --json` / `pipeline run ... --json` | the pipelines / the outcome, as for `capture` |
 | `list monitors --json` / `list windows --json` | the same objects as the MCP `list_monitors` / `list_windows` |
-| `doctor --json` | `version`, `os`, `os_version`, `arch`, `exe`, `portable`, `bundle`, `signature`, `host_app`, `on_path`, `paths`, `permissions`, `app` |
+| `doctor --json` | `version`, `os`, `os_version`, `arch`, `exe`, `portable`, `bundle`, `signature`, `host_app`, `on_path`, `paths`, `permissions`, `app`, `ocr.sokol_compiled`, `ocr.model_step` |
 
 Named capture pipelines run in the desktop app. The CLI rejects combining `--pipeline` with headless output
 options (`--json`, `--out`, `--format`, `--copy`) or `--cursor` and `--delay`.

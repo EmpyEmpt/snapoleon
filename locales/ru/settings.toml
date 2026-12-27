@@ -836,6 +836,7 @@ desc = "Необязательно. Используется там, где не
 [settings.text_ai]
 available = "Доступен"
 unavailable = "Недоступен"
+sokol_included = "В составе приложения"
 check_again = "Проверить снова"
 testing = "Проверка…"
 ai_disabled = "Функции ИИ отключены администратором."
@@ -850,6 +851,8 @@ ai = "ИИ"
 
 [settings.text_ai.engine]
 auto = "Автоматически"
+sokol_auto = "Sokol + Vision"
+sokol = "Sokol OCR"
 native = "Системный движок"
 tesseract = "Tesseract"
 ocrs = "Встроенный"
@@ -857,11 +860,16 @@ ocrs = "Встроенный"
 [settings.text_ai.ocr_engine]
 label = "Движок распознавания"
 desc = "В автоматическом режиме берётся системный движок, а затем остальные."
+with_sokol = "В режиме «Автоматически» сначала используется Apple Vision. Sokol OCR читает по-русски и по-английски."
+sokol_auto = "Sokol OCR читает по-русски и по-английски. Для других языков и в спорных случаях включается Vision. Для скрытия данных остаётся режим «{engine}»."
+sokol_vision = "Весь снимок распознаёт Vision. Чтобы начать с Sokol OCR, выберите только русский, английский или оба языка. Для скрытия данных остаётся режим «{engine}»."
+sokol_only = "Sokol OCR работает на этом Mac без Vision. Для скрытия данных остаётся режим «{engine}»."
 
 [settings.text_ai.ocr_languages]
 label = "Языки"
 desc = "Отметьте языки, на которых вы читаете. Так движку проще выбрать нужный алфавит."
 system = "Язык не выбран: используются языки вашего профиля."
+sokol = "Русский и английский"
 
 [settings.text_ai.tesseract_path]
 label = "Программа Tesseract"

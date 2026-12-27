@@ -12,7 +12,7 @@ use snap_capture::WindowInfo;
 use snap_core::{Error, Rect, Result, RgbaImage, t, tf};
 use snap_ocr::{OcrLine, OcrResult, OcrWord};
 
-use crate::mcp::render::Preview;
+use crate::mcp::render::{Layout, Preview};
 
 const MAX_RECENT: usize = 16;
 const MAX_ENTRIES: usize = 80;
@@ -26,6 +26,7 @@ pub(in crate::mcp) struct Frame {
     pub(super) screen_rect: Option<Rect>,
     pub(super) window: Option<Box<WindowInfo>>,
     pub(super) scale: f32,
+    pub(super) layout: Layout,
     pub(super) details: Value,
 }
 
@@ -36,9 +37,14 @@ impl Frame {
         screen_rect: Option<Rect>,
         window: Option<Box<WindowInfo>>,
         scale: f32,
+        layout: Layout,
         details: Value,
     ) -> Self {
-        Self { id, image, screen_rect, window, scale, details }
+        Self { id, image, screen_rect, window, scale, layout, details }
+    }
+
+    pub(super) fn coordinates(&self, region: Rect, preview: Option<&Preview>) -> Value {
+        self.layout.coordinates(self.screen_rect, self.window.as_deref(), self.scale, region, preview)
     }
 
     fn bytes(&self) -> usize {
@@ -54,6 +60,7 @@ impl Frame {
             + size_of::<RgbaImage>()
             + self.image.as_raw().capacity()
             + self.id.capacity()
+            + self.layout.heap_bytes()
             + window_bytes
             + metadata_bytes(&self.details)
     }
@@ -93,6 +100,28 @@ struct Entry {
 /// Newest first. The count limit also bounds lookup work when clients pin tiny crops.
 #[derive(Default)]
 pub(super) struct Store(Mutex<VecDeque<Entry>>);
+
+/// Delivery needs the new frames in the cache while it prepares the reply.
+/// If any frame fails, the caller receives no IDs to release the batch's pins.
+#[must_use]
+pub(super) struct Pending<'a> {
+    store: &'a Store,
+    frames: &'a [Arc<Frame>],
+}
+
+impl Pending<'_> {
+    pub(super) fn commit(mut self) {
+        self.frames = &[];
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if !self.frames.is_empty() {
+            self.store.entries().retain(|entry| !self.frames.iter().any(|frame| Arc::ptr_eq(frame, &entry.frame)));
+        }
+    }
+}
 
 fn deadline(seconds: Option<u64>) -> Result<Option<Instant>> {
     match seconds {
@@ -161,12 +190,12 @@ impl Store {
         self.entries().iter().find(|e| e.frame.id == id).map(|e| Arc::clone(&e.frame))
     }
 
-    pub(super) fn put(&self, frame: Arc<Frame>, pin_seconds: Option<u64>) -> Result<()> {
-        self.put_many(&[frame], pin_seconds)
+    pub(super) fn put<'a>(&'a self, frame: &'a Arc<Frame>, pin_seconds: Option<u64>) -> Result<Pending<'a>> {
+        self.put_many(std::slice::from_ref(frame), pin_seconds)
     }
 
     /// Reject the whole batch if retaining any new id would displace a pin or another new id.
-    pub(super) fn put_many(&self, frames: &[Arc<Frame>], pin_seconds: Option<u64>) -> Result<()> {
+    pub(super) fn put_many<'a>(&'a self, frames: &'a [Arc<Frame>], pin_seconds: Option<u64>) -> Result<Pending<'a>> {
         let mut entries = self.entries();
         let pinned_until = deadline(pin_seconds)?;
         let (slots, mut free) = available(&entries);
@@ -186,7 +215,7 @@ impl Store {
             entries.push_front(entry);
         }
         trim(&mut entries);
-        Ok(())
+        Ok(Pending { store: self, frames })
     }
 
     pub(super) fn pin(&self, id: &str, ttl_seconds: Option<u64>) -> Result<Value> {
@@ -222,11 +251,18 @@ impl Store {
             {
                 return Some(Arc::clone(result));
             }
+            // A privacy report contains counts, not mask coordinates. Never share
+            // derived text across different captures when either one was masked.
+            if entry.frame.details.get("privacy").is_some() {
+                return None;
+            }
             // Compare at most one candidate's pixels, outside the session lock.
             let (previous, result) = entries.iter().find_map(|other| {
                 let (cached_key, result, _) = other.ocr.as_ref()?;
-                (cached_key == key && other.frame.image.dimensions() == entry.frame.image.dimensions())
-                    .then_some((&other.frame.image, result))
+                (cached_key == key
+                    && other.frame.details.get("privacy").is_none()
+                    && other.frame.image.dimensions() == entry.frame.image.dimensions())
+                .then_some((&other.frame.image, result))
             })?;
             (Arc::clone(&entry.frame.image), Arc::clone(previous), Arc::clone(result))
         };

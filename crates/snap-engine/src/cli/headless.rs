@@ -317,10 +317,34 @@ fn load_image(input: &str) -> Result<RgbaImage> {
 }
 
 fn ocr_cmd(args: OcrArgs, settings: &Settings) -> Result<i32> {
-    let result = snap_ocr::recognize(&load_image(&args.input)?, &settings.ocr)?;
-    if args.json {
+    let options = snap_ocr::OcrOptions {
+        engine: crate::ocr_backend(args.engine.as_deref())?,
+        line: args.line,
+        literal: args.literal,
+        ..Default::default()
+    }
+    .validated()?;
+    let start = Instant::now();
+    let mut image = load_image(&args.input)?;
+    if let Some(region) = args.region {
+        image = crate::pixels::crop(&image, region)?;
+    }
+    let image = Arc::new(image);
+    let loaded = Instant::now();
+    let mut result = snap_ocr::recognize_shared(&image, &settings.ocr, options)?;
+    crate::pixels::restore_origin(&mut result, args.region);
+    let ocr_ms = loaded.elapsed().as_secs_f64() * 1000.;
+    if args.json || args.profile {
         let mut value = serde_json::to_value(&result).map_err(|e| Error::Other(e.into()))?;
         value["text"] = json!(result.text());
+        if args.profile {
+            value["profile"] = json!({
+                "source_ms": (loaded - start).as_secs_f64() * 1000.,
+                "ocr_ms": ocr_ms,
+                "total_ms": start.elapsed().as_secs_f64() * 1000.,
+            });
+            crate::profile_ocr_device(&mut value["profile"], &result);
+        }
         print_json(&value)?;
     } else if args.markdown || args.tsv {
         let table = if args.markdown { result.to_markdown_table() } else { result.to_tsv() };
