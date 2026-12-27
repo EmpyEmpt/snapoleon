@@ -1,7 +1,10 @@
 //! Adapter for the embedded English/Russian recognizer. The model is process-wide.
 //! Pixel history and recognized text belong to one stream and never enter a global cache.
 
-use std::sync::OnceLock;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use objc2::rc::autoreleasepool;
 use snap_core::{Error, RectF, Result, RgbaImage, settings::OcrSettings, tf};
@@ -41,17 +44,36 @@ fn failure(details: &str) -> Error {
 
 // Avoid retrying a failed model initialization on every captured frame.
 static MODEL: OnceLock<Result<Engine, String>> = OnceLock::new();
+static PERSISTENT: AtomicBool = AtomicBool::new(false);
 
 fn engine() -> Result<&'static Engine> {
-    MODEL.get_or_init(|| Engine::embedded(Compute::Auto)).as_ref().map_err(|e| failure(e))
+    let engine = MODEL.get_or_init(|| Engine::embedded(Compute::Auto)).as_ref().map_err(|e| failure(e))?;
+    // The first real read may win a race against startup. Starting the CPU
+    // model alone does not mean the accelerator has been prepared.
+    if PERSISTENT.load(Ordering::Acquire) {
+        engine.warm_up();
+    }
+    Ok(engine)
 }
 
 pub(crate) fn initialized() -> bool {
     MODEL.get().is_some()
 }
 
-pub(crate) fn prewarm() -> Result<()> {
-    engine().map(Engine::warm_up)
+/// Long-lived callers can issue a Sokol request even on a native profile.
+/// Only load a model in advance when the user has selected it.
+pub(crate) fn persistent(selected: bool) {
+    static START: OnceLock<()> = OnceLock::new();
+    PERSISTENT.store(true, Ordering::Release);
+    if selected {
+        START.get_or_init(|| {
+            let _ = std::thread::Builder::new().name("snap-sokol-prewarm".into()).spawn(|| {
+                if let Err(e) = engine() {
+                    tracing::debug!("Sokol OCR warm-up: {e}");
+                }
+            });
+        });
+    }
 }
 
 pub(crate) fn device() -> Option<&'static str> {

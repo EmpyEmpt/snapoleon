@@ -142,11 +142,10 @@ static NATIVE_READY: AtomicBool = AtomicBool::new(false);
 // selected engine needs no preparation. Never hold the lock during recognition.
 struct Warmup {
     running: bool,
-    sokol: bool,
     vision: Option<Vec<String>>,
 }
 
-static WARMUP: Mutex<Warmup> = Mutex::new(Warmup { running: false, sokol: false, vision: None });
+static WARMUP: Mutex<Warmup> = Mutex::new(Warmup { running: false, vision: None });
 
 /// Models that can participate in a normal request and have yet to initialize.
 fn cold_models(s: &OcrSettings) -> (bool, bool) {
@@ -189,11 +188,14 @@ fn queue_warmup(s: &OcrSettings, enabled: bool) {
     if !cfg!(target_os = "macos") {
         return;
     }
-    let (sokol, vision) = if enabled { cold_models(s) } else { (false, false) };
+    let (_sokol, vision) = if enabled { cold_models(s) } else { (false, false) };
+    // The accelerator should be ready for the second read, even if Vision
+    // is still compiling. Keep single-shot CLI calls free of startup tasks.
+    #[cfg(all(target_os = "macos", feature = "sokol"))]
+    platform::sokol::persistent(_sokol);
     let mut work = WARMUP.lock().unwrap_or_else(|e| e.into_inner());
-    work.sokol = sokol;
     work.vision = vision.then(|| s.languages.clone());
-    if work.running || (!work.sokol && work.vision.is_none()) {
+    if work.running || work.vision.is_none() {
         return;
     }
     work.running = true;
@@ -208,14 +210,6 @@ fn warm_models() {
     std::thread::sleep(Duration::from_secs(3));
     loop {
         let mut work = WARMUP.lock().unwrap_or_else(|e| e.into_inner());
-        #[cfg(all(target_os = "macos", feature = "sokol"))]
-        if std::mem::take(&mut work.sokol) && !platform::sokol::initialized() {
-            drop(work);
-            if let Err(e) = platform::sokol::prewarm() {
-                tracing::debug!("Sokol OCR warm-up: {e}");
-            }
-            continue;
-        }
         let Some(languages) = work.vision.take().filter(|_| !NATIVE_READY.load(Ordering::Relaxed)) else {
             work.running = false;
             return;
