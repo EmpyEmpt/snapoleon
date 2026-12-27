@@ -203,3 +203,31 @@ Then call **`profile`** with `{}` on the same connection. Check `previous.reques
 watch may have replied in between. `encoded_bytes` includes the JSON-RPC reply and newline.
 `serialize_ms` measures JSON serialization and `write_ms` covers writing and flushing stdout.
 Measure end-to-end latency at the client through receipt and decoding.
+
+### Example on a background Retina window
+
+These are local measurements on one Apple Silicon Mac running macOS 27.2.1. A client timed stdio
+requests through Codex app-server 0.180.0, from sending the request until receiving the complete
+response line. Both versions used the same 1340 × 764 AppKit panel and full-size PNG previews.
+Values are warm medians of nine calls for capture and enumeration, seven for OCR.
+
+| Operation | 0.3.1 | 0.4.0 |
+|---|---:|---:|
+| List windows | 10.96 ms | 0.45 ms |
+| Capture a static window once per call | 120.54 ms | 49.51 ms |
+| Read the same window with a running stream | — | 15.12 ms |
+| Read a changing window with a running stream | — | 14.85 ms |
+| Retrieve a stored preview | 11.70 ms | 0.85 ms |
+| Repeat OCR on the same capture ID | 82.95 ms | 0.16 ms |
+| Read the same PNG from disk, accurate OCR | 85.81 ms | 94.47 ms |
+| Read the same PNG from disk, fast OCR | — | 22.91 ms |
+
+The first stream read took 91–105 ms. Subsequent reads return the latest available surface and
+can repeat a sequence number. The changing window produced eight distinct sequences in nine reads.
+Fast OCR can lose punctuation or misread symbols. Accurate OCR still costs roughly as much as before.
+The faster PNG encoder increased the static snapshot response from 64 to 148 kB on this panel.
+
+A second panel changed a loading label to PLAY and checked a box. A single watch with a 140 ms
+interval and a 300 ms stability requirement sampled 21 times over 2.94 seconds, ran OCR twice and
+returned two cropped changes. The response was about 14 kB. Results depend on the target app,
+display, permissions and host transport.
