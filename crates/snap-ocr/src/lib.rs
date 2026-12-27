@@ -15,7 +15,10 @@ mod tesseract;
 mod ocrs_engine;
 
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -24,7 +27,7 @@ use snap_core::settings::{OcrEngine, OcrSettings};
 use snap_core::{Error, RectF, Result, RgbaImage, Settings, t, tf};
 
 /// One recognised word. `confidence` is 0..1; engines that do not report one
-/// (Windows.Media.Ocr) use 1.0.
+/// (Windows.Media.Ocr) use 1.0. Apple Vision reports one confidence per line candidate, shared by its words.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OcrWord {
     pub text: String,
@@ -55,9 +58,33 @@ pub struct EngineStatus {
     pub note: String,
 }
 
+/// Per-call Apple Vision controls. Other engines keep their standard recognition settings.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OcrOptions {
+    /// Use Vision's fast model and skip the 2x small-text retry. This supports fewer languages.
+    pub fast: bool,
+    /// Disable language correction, for example when reading code or identifiers.
+    pub literal: bool,
+}
+
 /// Recognise text in `img`. Blocking; small text is upscaled x2 when that
 /// improves the result, very tall images are processed in bands.
 pub fn recognize(img: &RgbaImage, s: &OcrSettings) -> Result<OcrResult> {
+    recognize_with_options(img, s, OcrOptions::default())
+}
+
+/// Like [`recognize`], with per-request controls that do not alter the saved OCR settings.
+pub fn recognize_with_options(img: &RgbaImage, s: &OcrSettings, options: OcrOptions) -> Result<OcrResult> {
+    recognize_source(img, s, options, None)
+}
+
+/// Like [`recognize_with_options`], but Vision can hold a reference to the original pixels
+/// instead of copying them into its own storage.
+pub fn recognize_shared(img: &Arc<RgbaImage>, s: &OcrSettings, options: OcrOptions) -> Result<OcrResult> {
+    recognize_source(img, s, options, Some(img))
+}
+
+fn recognize_source(img: &RgbaImage, s: &OcrSettings, options: OcrOptions, shared: Option<&Arc<RgbaImage>>) -> Result<OcrResult> {
     if img.width() == 0 || img.height() == 0 {
         return Ok(OcrResult::default());
     }
@@ -70,7 +97,7 @@ pub fn recognize(img: &RgbaImage, s: &OcrSettings) -> Result<OcrResult> {
 
     let mut failures = Vec::new();
     for &engine in chain {
-        match run_engine(engine, img, s) {
+        match run_engine(engine, img, s, options, shared) {
             Ok(result) => return Ok(result),
             Err(e) if chain.len() == 1 => return Err(e),
             Err(e) => {
@@ -107,7 +134,7 @@ pub fn prewarm(s: &OcrSettings) {
         let began = Instant::now();
         // A blank picture is enough: the models are compiled before anything is detected.
         let blank = RgbaImage::from_pixel(64, 32, image::Rgba([255; 4]));
-        match platform::recognize(&blank, &languages) {
+        match platform::recognize(&blank, &languages, OcrOptions::default(), None) {
             Ok(_) => tracing::info!("text recognition ready after {} ms", began.elapsed().as_millis()),
             Err(e) => tracing::debug!("text recognition warm-up: {e}"),
         }
@@ -118,10 +145,20 @@ pub fn prewarm(s: &OcrSettings) {
     }
 }
 
-fn run_engine(engine: OcrEngine, img: &RgbaImage, s: &OcrSettings) -> Result<OcrResult> {
+fn run_engine(
+    engine: OcrEngine,
+    img: &RgbaImage,
+    s: &OcrSettings,
+    options: OcrOptions,
+    shared: Option<&Arc<RgbaImage>>,
+) -> Result<OcrResult> {
     match engine {
         OcrEngine::Native => {
-            let result = run::run(img, &|part| platform::recognize(part, &s.languages));
+            let backend = |part: &RgbaImage| platform::recognize(part, &s.languages, options, shared);
+            if cfg!(target_os = "macos") && options.fast {
+                return run::single_pass(img, &backend);
+            }
+            let result = run::run(img, &backend);
             NATIVE_READY.store(true, Ordering::Relaxed);
             result
         }

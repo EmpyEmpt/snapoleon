@@ -37,6 +37,8 @@ windows = { version = "0.62", features = [
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-vision = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-foundation = "0.3"
 
 [dev-dependencies]
 ab_glyph = "0.2"

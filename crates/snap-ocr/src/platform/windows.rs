@@ -52,7 +52,12 @@ pub(crate) fn status() -> (bool, String) {
     }
 }
 
-pub(crate) fn recognize(img: &RgbaImage, wanted: &[String]) -> Result<OcrResult> {
+pub(crate) fn recognize(
+    img: &RgbaImage,
+    wanted: &[String],
+    _: crate::OcrOptions,
+    _: Option<&std::sync::Arc<RgbaImage>>,
+) -> Result<OcrResult> {
     std::thread::scope(|s| s.spawn(|| recognize_on_thread(img, wanted)).join())
         .map_err(|_| Error::Other(anyhow!("Windows.Media.Ocr worker panicked")))?
 }

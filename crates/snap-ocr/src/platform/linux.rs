@@ -4,7 +4,7 @@ use snap_core::{Error, Result, RgbaImage, t};
 
 use crate::OcrResult;
 
-pub(crate) fn recognize(_: &RgbaImage, _: &[String]) -> Result<OcrResult> {
+pub(crate) fn recognize(_: &RgbaImage, _: &[String], _: crate::OcrOptions, _: Option<&std::sync::Arc<RgbaImage>>) -> Result<OcrResult> {
     Err(Error::unsupported(t("ocr.note.native_unsupported").into_owned()))
 }
 

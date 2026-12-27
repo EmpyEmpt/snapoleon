@@ -2,6 +2,31 @@
 
 All notable changes to Snapoleon. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.4.0] - 2026-12-27
+
+### Observe a window in one request
+
+- Use `watch_window` to wait for text, a dialog, an error, a change or a stable result. Keep recent frames,
+  cancel a pending request, or ask for just the changed regions. `capture_windows` takes up to six window IDs.
+- `inspect_window` reads native controls on macOS and Windows. Find controls by role or label, number them
+  on a preview, or retrieve a crop. Window captures include mappings between preview, source and desktop pixels.
+- Zoom in on stored images, search OCR words and lines, compare captures, or pin a baseline for up to an hour.
+  The connection keeps 16 recent unpinned frames, with a shared memory limit. Repeat requests reuse OCR and previews.
+- Request metadata, text or a file without an inline preview. Mask sensitive areas before storing or returning
+  a capture. Automatic detection is optional and can miss secrets. A stage profile helps diagnose latency.
+
+### Platform changes
+
+- macOS 14 and later can stream a background window with `live: true`. Streams expire after ten idle seconds.
+  Standalone OCR runs off the request loop. Vision has a fast mode and a correction for isolated middle dots.
+  Window diffs suppress translucent corner noise by default. Threshold zero compares every channel exactly.
+- Windows now reports the owner control's top-level window and separate window and monitor scale factors.
+  `list_windows` can group menus and dialogs by root owner. Window capture follows compositor updates for up
+  to 50 ms after the first frame to pick up late-rendered content in covered windows.
+
+Restart your MCP connection after updating. See the [MCP guide](https://github.com/EmpyEmpt/snapoleon/blob/v0.4.0/docs/MCP.md)
+for examples, privacy limits and platform support.
+
 ## [0.3.1] - 2026-12-16
 
 - On Windows, `doctor` and MCP `permissions` now flag noninteractive sessions. If an SSH shell or service

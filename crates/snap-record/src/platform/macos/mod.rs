@@ -17,6 +17,7 @@ mod input;
 mod reader;
 mod writer;
 
+pub use capture::WindowStream;
 pub(crate) use capture::open_source;
 pub(crate) use input::{InputTaps, listen_input};
 pub(crate) use reader::open_decoder;

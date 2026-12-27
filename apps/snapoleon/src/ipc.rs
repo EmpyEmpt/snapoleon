@@ -219,7 +219,11 @@ impl App {
                 answer(reply, Response::ok());
                 self.cmds.push(Command::Quit);
             }
-            // A headless `snapoleon capture` or `snapoleon mcp` that may not read the screen itself (snap_engine::agent).
+            // These requests must never produce notices, progress or interactive permission prompts.
+            #[cfg(target_os = "macos")]
+            Request::Observe { target, nonce } => {
+                std::thread::spawn(move || answer(reply, snap_engine::agent::grab_observation(target, nonce)));
+            }
             Request::Grab { target, cursor, out } => {
                 let engine = self.engine.clone();
                 std::thread::spawn(move || answer(reply, snap_engine::agent::grab(&engine, target, cursor, Path::new(&out))));

@@ -166,10 +166,12 @@ Connect an assistant to the MCP server:
 claude mcp add snapoleon -- snapoleon mcp
 ```
 
-Its tools list monitors and windows, capture them, recognize text, decode codes and search the history. On a Mac,
-captures made from a terminal or an agent go through the running Snapoleon app, so its Screen Recording permission
-applies and your terminal needs none. To get the `snapoleon` command, use **Settings > Advanced > Command line
-tool** on a Mac. Windows setup adds the command to PATH. Restart your terminal or agent host after installing.
+Use `watch_window` to wait for text or a visual change in one call, then inspect the captured frame without
+moving the user's focus. See [Observing a window](docs/MCP.md) for examples, privacy controls and live capture
+requirements. On macOS, ordinary screenshots can use the running app's Screen Recording permission.
+
+To get the `snapoleon` command, use **Settings > Advanced > Command line tool** on a Mac. Windows setup
+adds the command to PATH. Restart your terminal or agent host after installing.
 If it is missing, check `%LOCALAPPDATA%\Programs\Snapoleon\snapoleon.exe` first. See [Windows CLI setup](docs/CLI.md#windows).
 Linux packages provide the command through the package manager.
 The windows are accessible too: VoiceOver, Narrator and UI agents find buttons and settings by name.

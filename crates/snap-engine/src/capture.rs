@@ -49,6 +49,26 @@ pub(crate) fn capture(engine: &Engine, req: &CaptureRequest) -> Result<Capture> 
     }
 }
 
+/// Observations bypass the user's capture preferences, including the guard that hides desktop icons on Windows.
+pub(crate) fn observe(req: &CaptureRequest) -> Result<Capture> {
+    let opts = CaptureOptions::default();
+    match req {
+        CaptureRequest::Window(Some(id)) => snap_capture::capture_window_for_agent(*id, &opts),
+        CaptureRequest::WindowTitled(title) => {
+            let target = crate::agent::resolve_window(title)?;
+            let cap = snap_capture::capture_window_for_agent(target.id, &opts)?;
+            if cap.window.as_ref().is_none_or(|w| w.id != target.id || w.pid != target.pid) {
+                return Err(Error::NotFound(tf("capture.error.missing_window", &[("id", &target.id.to_string())])));
+            }
+            Ok(cap)
+        }
+        CaptureRequest::Monitor(index) => snap_capture::capture_monitor(*index, &opts),
+        CaptureRequest::AllMonitors => snap_capture::capture_all(&opts),
+        CaptureRequest::Rect(rect) => snap_capture::capture_rect(*rect, &opts),
+        _ => Err(Error::invalid(t("quiet.target"))),
+    }
+}
+
 /// Hide the desktop icons on screen when the user asked for that (Windows), and wait for the shell to repaint. They
 /// come back when the guard is dropped. Every way of looking at the desktop takes this first. `None` on macOS, where
 /// the captures leave Finder's icons out themselves (`CaptureOptions::hide_desktop_icons`).

@@ -1,0 +1,7 @@
+[inspect]
+failed = "Could not read the accessibility tree for this window. The application may not expose it."
+timeout = "The application did not respond to the accessibility request in time."
+changed = "The window moved, resized or closed during inspection. List the windows again and retry."
+unsupported = "Window inspection is available on macOS and Windows."
+reference = "Use an element reference such as e1 from this window with the same role, query and limit."
+no_bounds = "The selected element has no visible bounds to crop."

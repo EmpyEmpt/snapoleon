@@ -7,6 +7,7 @@
 
 use std::{
     cell::RefCell,
+    collections::HashMap,
     path::Path,
     sync::Once,
     time::{Duration, Instant},
@@ -15,13 +16,13 @@ use std::{
 use block2::{DynBlock, RcBlock};
 use objc2::{AllocAnyThread, MainThreadMarker, available, rc::Retained};
 use objc2_app_kit::{NSScreen, NSWorkspace};
-use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGColorSpace, CGContext, CGDisplayCopyDisplayMode, CGDisplayMode, CGImage, CGImageAlphaInfo,
+    CGBitmapContextCreate, CGBlendMode, CGColorSpace, CGContext, CGDisplayCopyDisplayMode, CGDisplayMode, CGImage, CGImageAlphaInfo,
     CGImageByteOrderInfo, CGMainDisplayID, CGRectMakeWithDictionaryRepresentation, CGRectNull, CGWindowID, CGWindowImageOption,
     CGWindowListCopyWindowInfo, CGWindowListOption, kCGColorSpaceSRGB, kCGMainMenuWindowLevel, kCGNormalWindowLevel, kCGNullWindowID,
-    kCGPopUpMenuWindowLevel, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName,
-    kCGWindowOwnerPID, kCGWindowSharingState,
+    kCGPopUpMenuWindowLevel, kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowName, kCGWindowNumber,
+    kCGWindowOwnerName, kCGWindowOwnerPID, kCGWindowSharingState,
 };
 use objc2_foundation::{NSArray, NSError, NSNumber, ns_string};
 use objc2_screen_capture_kit::{
@@ -29,7 +30,11 @@ use objc2_screen_capture_kit::{
     SCShareableContent, SCStreamConfiguration, SCWindow,
 };
 use parking_lot::Mutex;
-use snap_core::{Error, Point, Rect, Result, RgbaImage, geom::PointLayout, t, tf};
+use snap_core::{
+    Error, Point, Rect, Result, RgbaImage,
+    geom::{PointDisplay, PointLayout},
+    t, tf,
+};
 
 use super::{CursorSprite, Grab, WindowGrab, mac};
 use crate::{CaptureOptions, MonitorInfo, WindowInfo, blit, labels::permission_error};
@@ -153,59 +158,94 @@ pub(crate) fn monitors() -> Result<Vec<MonitorInfo>> {
         .collect())
 }
 
-/// One entry of the CoreGraphics window list, parsed once.
+/// A CoreGraphics snapshot. Titles, owner names and executable paths need only be read for the rows the caller uses.
 struct CgWindow {
     id: u32,
     pid: u32,
-    layer: i32,
-    /// Global points.
     bounds: CGRect,
-    /// Empty without the Screen Recording permission.
-    title: String,
-    owner: String,
-    /// False for windows that opted out of capture (`NSWindowSharingNone`).
-    shared: bool,
-    alpha: f64,
+    row: CFRetained<CFDictionary<CFString, CFType>>,
+}
+
+impl CgWindow {
+    fn number(&self, key: &CFString) -> Option<i64> {
+        self.row.get(key)?.downcast::<CFNumber>().ok()?.as_i64()
+    }
+
+    fn text(&self, key: &CFString) -> String {
+        self.row.get(key).and_then(|v| v.downcast::<CFString>().ok()).map(|s| s.to_string()).unwrap_or_default()
+    }
+
+    fn on_screen(&self) -> bool {
+        // SAFETY: the key is a constant CoreGraphics string.
+        self.row.get(unsafe { kCGWindowIsOnscreen }).and_then(|v| v.downcast::<CFBoolean>().ok()).is_some_and(|v| v.as_bool())
+    }
+
+    fn shared(&self) -> bool {
+        // SAFETY: the key is a constant CoreGraphics string.
+        self.number(unsafe { kCGWindowSharingState }) != Some(0)
+    }
+
+    fn alpha(&self) -> f64 {
+        // SAFETY: the key is a constant CoreGraphics string.
+        self.row.get(unsafe { kCGWindowAlpha }).and_then(|v| v.downcast::<CFNumber>().ok()?.as_f64()).unwrap_or(1.0)
+    }
+
+    fn owner(&self) -> String {
+        // SAFETY: the key is a constant CoreGraphics string.
+        self.text(unsafe { kCGWindowOwnerName })
+    }
+
+    /// Normal, floating and panel levels, and pop-up menus. Ignore windows that opted out of sharing.
+    fn listed_owner(&self, explicit_target: bool) -> Option<String> {
+        // SAFETY: the key is a constant CoreGraphics string.
+        let level = self.number(unsafe { kCGWindowLayer }).unwrap_or(0) as i32;
+        if !((kCGNormalWindowLevel..kCGMainMenuWindowLevel).contains(&level) || level == kCGPopUpMenuWindowLevel)
+            || (!explicit_target && self.pid == std::process::id())
+            || !self.shared()
+            || self.alpha() <= 0.0
+            || self.bounds.size.width < 1.0
+            || self.bounds.size.height < 1.0
+        {
+            return None;
+        }
+        let owner = self.owner();
+        (!SHELL_APPS.contains(&owner.as_str())).then_some(owner)
+    }
+
+    fn info(&self, layout: &PointLayout, z: u32, owner: String, app_id: Option<String>) -> WindowInfo {
+        WindowInfo {
+            id: u64::from(self.id),
+            pid: self.pid,
+            app_id,
+            rect: pixel_rect(layout, self.bounds),
+            // SAFETY: the key is a constant CoreGraphics string.
+            title: self.text(unsafe { kCGWindowName }),
+            app_name: owner,
+            z,
+            minimized: false,
+            mapping: None,
+        }
+    }
 }
 
 /// The window list, front to back.
-fn window_list(options: CGWindowListOption, relative_to: CGWindowID) -> Vec<CgWindow> {
-    let Some(list) = CGWindowListCopyWindowInfo(options, relative_to) else { return Vec::new() };
-    // SAFETY: the window list is an array of dictionaries keyed by strings.
-    let list = unsafe { CFRetained::cast_unchecked::<CFArray<CFDictionary<CFString, CFType>>>(list) };
-    // SAFETY: the keys are constant CoreGraphics strings.
-    let (number_key, pid_key, layer_key, bounds_key, name_key, owner_key, sharing_key, alpha_key) = unsafe {
-        (
-            kCGWindowNumber,
-            kCGWindowOwnerPID,
-            kCGWindowLayer,
-            kCGWindowBounds,
-            kCGWindowName,
-            kCGWindowOwnerName,
-            kCGWindowSharingState,
-            kCGWindowAlpha,
-        )
-    };
-    list.iter()
-        .filter_map(|w| {
-            let number = |key: &CFString| w.get(key)?.downcast::<CFNumber>().ok();
-            let text = |key: &CFString| w.get(key).and_then(|v| v.downcast::<CFString>().ok()).map(|s| s.to_string()).unwrap_or_default();
-            let bounds_dict = w.get(bounds_key)?.downcast::<CFDictionary>().ok()?;
-            let mut bounds = CGRect::ZERO;
-            // SAFETY: a bounds dictionary as CoreGraphics writes it, and a valid out pointer.
-            unsafe { CGRectMakeWithDictionaryRepresentation(Some(&bounds_dict), &mut bounds) }.then_some(())?;
-            Some(CgWindow {
-                id: number(number_key)?.as_i64()? as u32,
-                pid: number(pid_key)?.as_i64()? as u32,
-                layer: number(layer_key).and_then(|n| n.as_i64()).unwrap_or(0) as i32,
-                bounds,
-                title: text(name_key),
-                owner: text(owner_key),
-                shared: number(sharing_key).and_then(|n| n.as_i64()) != Some(0),
-                alpha: number(alpha_key).and_then(|n| n.as_f64()).unwrap_or(1.0),
-            })
-        })
-        .collect()
+fn window_list(options: CGWindowListOption, relative_to: CGWindowID) -> impl Iterator<Item = CgWindow> {
+    let list = CGWindowListCopyWindowInfo(options, relative_to).map(|list| {
+        // SAFETY: the window list is an array of dictionaries keyed by strings.
+        unsafe { CFRetained::cast_unchecked::<CFArray<CFDictionary<CFString, CFType>>>(list) }
+    });
+    (0..list.as_ref().map_or(0, |l| l.len())).filter_map(move |i| {
+        let row = list.as_ref()?.get(i)?;
+        let number = |key: &CFString| row.get(key)?.downcast::<CFNumber>().ok()?.as_i64();
+        // SAFETY: the keys are constant CoreGraphics strings.
+        let (id, pid, bounds_dict) = unsafe {
+            (number(kCGWindowNumber)? as u32, number(kCGWindowOwnerPID)? as u32, row.get(kCGWindowBounds)?.downcast::<CFDictionary>().ok()?)
+        };
+        let mut bounds = CGRect::ZERO;
+        // SAFETY: a bounds dictionary as CoreGraphics writes it, and a valid out pointer.
+        unsafe { CGRectMakeWithDictionaryRepresentation(Some(&bounds_dict), &mut bounds) }.then_some(())?;
+        Some(CgWindow { id, pid, bounds, row })
+    })
 }
 
 fn pixel_rect(layout: &PointLayout, r: CGRect) -> Rect {
@@ -217,35 +257,19 @@ fn exe_name(pid: u32) -> Option<String> {
     mac::exe_path(pid).and_then(|p| Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()))
 }
 
+fn listed_windows() -> impl Iterator<Item = (usize, (CgWindow, String))> {
+    window_list(CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID)
+        .filter_map(|w| w.listed_owner(false).map(|owner| (w, owner)))
+        .enumerate()
+}
+
 pub(crate) fn windows() -> Result<Vec<WindowInfo>> {
     let layout = PointLayout::current();
-    let own_pid = std::process::id();
-    let list = window_list(CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID);
-    Ok(list
-        .into_iter()
-        .filter(|w| {
-            // Normal, floating and panel levels, and pop-up menus; not the Dock, the menu bar or status items.
-            let level = (kCGNormalWindowLevel..kCGMainMenuWindowLevel).contains(&w.layer) || w.layer == kCGPopUpMenuWindowLevel;
-            level
-                && w.pid != own_pid
-                && w.shared
-                && w.alpha > 0.0
-                && w.bounds.size.width >= 1.0
-                && w.bounds.size.height >= 1.0
-                && !SHELL_APPS.contains(&w.owner.as_str())
-        })
-        .enumerate()
-        .map(|(z, w)| WindowInfo {
-            id: u64::from(w.id),
-            pid: w.pid,
-            app_id: mac::exe_path(w.pid),
-            rect: pixel_rect(&layout, w.bounds),
-            title: w.title,
-            app_name: w.owner,
-            z: z as u32,
-            // The list only holds windows on screen.
-            minimized: false,
-            mapping: None,
+    let mut paths = HashMap::new();
+    Ok(listed_windows()
+        .map(|(z, (w, owner))| {
+            let path = paths.entry(w.pid).or_insert_with(|| mac::exe_path(w.pid));
+            w.info(&layout, z as u32, owner, path.clone())
         })
         .collect())
 }
@@ -266,7 +290,8 @@ fn active_pid() -> Option<u32> {
 
 pub(crate) fn foreground_window() -> Option<WindowInfo> {
     let pid = active_pid()?;
-    windows().ok()?.into_iter().find(|w| w.pid == pid)
+    let (z, (w, owner)) = listed_windows().find(|(_, (w, _))| w.pid == pid)?;
+    Some(w.info(&PointLayout::current(), z as u32, owner, mac::exe_path(pid)))
 }
 
 pub(crate) fn cursor_position() -> Point {
@@ -292,9 +317,11 @@ fn to_rgba(image: &CGImage) -> Result<RgbaImage> {
     // SAFETY: the buffer holds `h` rows of `w * 4` bytes and outlives the context, which is dropped right after drawing.
     let ctx = unsafe { CGBitmapContextCreate(buf.as_mut_ptr().cast(), w, h, 8, w * 4, srgb.as_deref(), info) }
         .ok_or_else(|| failed("no bitmap context"))?;
+    CGContext::set_blend_mode(Some(&ctx), CGBlendMode::Copy);
     CGContext::draw_image(Some(&ctx), CGRect::new(CGPoint::ZERO, CGSize::new(w as f64, h as f64)), Some(image));
     drop(ctx);
-    for px in buf.as_chunks_mut::<4>().0 {
+    // Most of a Retina window is opaque. Check 16 pixels at a time so the compiler can vectorise the common case.
+    fn straighten(px: &mut [u8; 4]) {
         let a = u32::from(px[3]);
         if a != 0 && a != 255 {
             for c in &mut px[..3] {
@@ -302,6 +329,13 @@ fn to_rgba(image: &CGImage) -> Result<RgbaImage> {
             }
         }
     }
+    let (blocks, tail) = buf.as_chunks_mut::<4>().0.as_chunks_mut::<16>();
+    for block in blocks {
+        if block.iter().fold(255, |mask, px| mask & px[3]) != 255 {
+            block.iter_mut().for_each(straighten);
+        }
+    }
+    tail.iter_mut().for_each(straighten);
     RgbaImage::from_raw(w as u32, h as u32, buf).ok_or_else(|| failed("image size"))
 }
 
@@ -404,12 +438,6 @@ fn stream_config(width: usize, height: usize, cursor: bool) -> Retained<SCStream
     }
 }
 
-/// Whether the display under virtual-desktop pixel `p` can show HDR. Captures come out SDR, so content on such a
-/// display has been tone-mapped by the system.
-fn hdr_at(layout: &PointLayout, p: Point) -> bool {
-    layout.display_at(p).is_some_and(|d| screens().iter().any(|s| s.id == d.id && s.hdr))
-}
-
 pub(crate) fn grab_monitor(m: &MonitorInfo, region: Rect, o: &CaptureOptions) -> Result<Grab> {
     mac::check_capture_access()?;
     let layout = PointLayout::current();
@@ -451,11 +479,11 @@ pub(crate) fn grab_monitor(m: &MonitorInfo, region: Rect, o: &CaptureOptions) ->
 
 /// A window without its shadow, at its full pixel size, also when other windows cover it (macOS 14 to 25, and later
 /// ones when no shadow is wanted).
-fn window_image(filter: &SCContentFilter, cursor: bool) -> Result<RgbaImage> {
+fn window_image(filter: &SCContentFilter, scale: f32, cursor: bool) -> Result<RgbaImage> {
     // SAFETY: reading the filter's geometry, setters on a fresh configuration, then a plain request.
     unsafe {
         let r = filter.contentRect();
-        let s = f64::from(filter.pointPixelScale());
+        let s = f64::from(scale);
         // With the shadow on, this size would squeeze window and shadow together, so the shadow stays off here and
         // the synthetic one is added later when asked for.
         let config = stream_config((r.size.width * s).round() as usize, (r.size.height * s).round() as usize, cursor);
@@ -491,42 +519,155 @@ fn window_screenshot(filter: &SCContentFilter, cursor: bool) -> Result<RgbaImage
     rx.recv_timeout(SCK_TIMEOUT).map_err(|_| timed_out())?
 }
 
-pub(crate) fn grab_window(id: u64, o: &CaptureOptions) -> Result<WindowGrab> {
-    mac::check_capture_access()?;
+/// ScreenCaptureKit has no public SCWindow constructor by id. Keep just the last requested handle on the
+/// requesting thread, never the pixels, and validate it against a fresh CoreGraphics snapshot on every shot.
+struct WindowHandle {
+    acquired: Instant,
+    id: u32,
+    pid: u32,
+    bounds: CGRect,
+    display: Option<PointDisplay>,
+    window: Retained<SCWindow>,
+}
+
+thread_local! {
+    static LAST_WINDOW: RefCell<Option<WindowHandle>> = const { RefCell::new(None) };
+}
+
+fn window_handle(target: &CgWindow, display: Option<PointDisplay>, agent: bool) -> Result<WindowHandle> {
+    let visible = agent && target.on_screen();
+    if visible
+        && let Some(previous) = LAST_WINDOW.take()
+        && previous.acquired.elapsed() < Duration::from_secs(30)
+        && previous.id == target.id
+        && previous.pid == target.pid
+        && previous.bounds == target.bounds
+        && previous.display == display
+    {
+        return Ok(previous);
+    }
+    let find = |on_screen_only| -> Result<_> {
+        let content = shareable_content(false, on_screen_only)?;
+        // SAFETY: immutable properties of listed windows and their owning applications.
+        Ok(unsafe {
+            content.windows().iter().find(|w| {
+                w.windowID() == target.id && (!agent || w.owningApplication().is_none_or(|app| app.processID() as u32 == target.pid))
+            })
+        })
+    };
+    // A covered or Stage Manager window can disagree with the CoreGraphics on-screen flag.
+    let mut window = find(visible)?;
+    if visible && window.is_none() {
+        window = find(false)?;
+    }
+    let window = window.ok_or_else(|| crate::labels::missing_window(u64::from(target.id)))?;
+    Ok(WindowHandle { acquired: Instant::now(), id: target.id, pid: target.pid, bounds: target.bounds, display, window })
+}
+
+fn cg_window_by_id(id: u64) -> Result<CgWindow> {
     let not_found = || crate::labels::missing_window(id);
     let window_id = CGWindowID::try_from(id).map_err(|_| not_found())?;
-    let bounds = window_list(CGWindowListOption::OptionIncludingWindow, window_id)
-        .into_iter()
-        .find(|w| w.id == window_id)
-        .ok_or_else(not_found)?
-        .bounds;
+    window_list(CGWindowListOption::OptionIncludingWindow, window_id).find(|w| w.id == window_id).ok_or_else(not_found)
+}
+
+pub(crate) fn grab_window(id: u64, o: &CaptureOptions) -> Result<WindowGrab> {
+    mac::check_capture_access()?;
+    let target = cg_window_by_id(id)?;
+    capture_target(&target, &PointLayout::current(), o, false).map(|(grab, _)| grab)
+}
+
+pub(crate) fn grab_window_for_agent(id: u64, o: &CaptureOptions) -> Result<(WindowGrab, Option<WindowInfo>, f32)> {
+    // The stdio server can live for hours without an AppKit event loop to drain autoreleased framework objects.
+    let result = objc2::rc::autoreleasepool(|_| agent_snapshot(id, o));
+    if result.is_err() {
+        LAST_WINDOW.set(None);
+    }
+    result
+}
+
+fn agent_snapshot(id: u64, o: &CaptureOptions) -> Result<(WindowGrab, Option<WindowInfo>, f32)> {
+    mac::check_capture_access()?;
+    let target = cg_window_by_id(id)?;
+    if !target.shared() || !target.on_screen() {
+        return Err(crate::labels::missing_window(id));
+    }
     let layout = PointLayout::current();
-    let frame = pixel_rect(&layout, bounds);
+    let (grab, scale) = capture_target(&target, &layout, o, true)?;
+
+    let info = current_window_info(id, &layout, Some(&target))?.ok_or_else(|| crate::labels::missing_window(id))?;
+    Ok((grab, Some(info), scale))
+}
+
+pub(crate) fn window_by_id(id: u64) -> Result<WindowInfo> {
+    current_window_info(id, &PointLayout::current(), None)?.ok_or_else(|| crate::labels::missing_window(id))
+}
+
+/// Count listed windows above the target for the same z as list_windows. For a capture, recheck that the
+/// owner and geometry still match the frame we will return.
+fn current_window_info(id: u64, layout: &PointLayout, expected: Option<&CgWindow>) -> Result<Option<WindowInfo>> {
+    let window_id = CGWindowID::try_from(id).map_err(|_| crate::labels::missing_window(id))?;
+    let mut options = CGWindowListOption::OptionIncludingWindow;
+    let visible = expected.is_none_or(CgWindow::on_screen);
+    if visible {
+        options |= CGWindowListOption::OptionOnScreenAboveWindow | CGWindowListOption::ExcludeDesktopElements;
+    }
+    let mut z = 0;
+    for w in window_list(options, window_id) {
+        // An explicitly requested ID can belong to the app relaying a host's request.
+        // Ordinary enumeration and the z-order count must still omit our own windows.
+        let owner = w.listed_owner(w.id == window_id);
+        if w.id == window_id {
+            if expected.is_some_and(|target| w.pid != target.pid) || !w.shared() {
+                return Err(crate::labels::missing_window(id));
+            }
+            if expected.is_some_and(|target| w.bounds != target.bounds) {
+                return Err(Error::Other(anyhow::anyhow!(t("capture.error.window_changed").into_owned())));
+            }
+            return Ok(owner.filter(|_| visible && w.on_screen()).map(|name| w.info(layout, z, name, mac::exe_path(w.pid))));
+        }
+        z += u32::from(owner.is_some());
+    }
+    Err(crate::labels::missing_window(id))
+}
+
+fn capture_target(target: &CgWindow, layout: &PointLayout, o: &CaptureOptions, agent: bool) -> Result<(WindowGrab, f32)> {
+    let window_id = target.id;
+    let bounds = target.bounds;
+    let frame = pixel_rect(layout, bounds);
+    let display = layout.display_at_points(bounds.origin.x + bounds.size.width / 2.0, bounds.origin.y + bounds.size.height / 2.0);
+    let mut scale = display.map_or(1.0, |d| d.scale as f32);
 
     let (image, shadow) = if !available!(macos = 14.0) {
         // SAFETY: CGRectNull is a constant; with it the image is exactly the window's own bounds.
         let everything = unsafe { CGRectNull };
         (legacy_image(everything, CGWindowListOption::OptionIncludingWindow, window_id, CGWindowImageOption::BoundsIgnoreFraming)?, false)
     } else {
-        let content = shareable_content(false, false)?;
-        // SAFETY: reading immutable properties of listed windows, and creating a filter from one of them.
-        let filter = unsafe {
-            let window = content.windows().iter().find(|w| w.windowID() == window_id).ok_or_else(not_found)?;
-            SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window)
-        };
-        if o.window_shadow && available!(macos = 26.0) {
+        let handle = window_handle(target, display.copied(), agent)?;
+        // SAFETY: an immutable SCWindow from the system, retained through the screenshot.
+        let filter = unsafe { SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &handle.window) };
+        // SAFETY: immutable property on macOS 14+. A window straddling displays can retain its original backing scale.
+        scale = unsafe { filter.pointPixelScale() };
+        let result = if o.window_shadow && available!(macos = 26.0) {
             (window_screenshot(&filter, o.include_cursor)?, true)
         } else {
-            (window_image(&filter, o.include_cursor)?, false)
+            (window_image(&filter, scale, o.include_cursor)?, false)
+        };
+        if agent && target.on_screen() {
+            LAST_WINDOW.set(Some(handle));
         }
+        result
     };
     // The image decides the size: ScreenCaptureKit's window bounds can be taller than the window list's. The system
     // shadow is symmetric sideways but deeper below the window than above it (more so for the key window), so the top
     // margin is measured, not halved.
     let (dx, dy) = if shadow { shadow_offset(&image, frame) } else { (0, 0) };
     let screen_rect = Rect::new(frame.x - dx, frame.y - dy, image.width(), image.height());
-    let centre = Point::new(frame.x + (frame.w / 2) as i32, frame.y + (frame.h / 2) as i32);
-    Ok(WindowGrab { image, screen_rect, tone_mapped: hdr_at(&layout, centre), shadow })
+    // Window jobs normally run off the main thread. Reuse the app's last HDR flags even when the headless
+    // server is on its main thread, without starting AppKit just to read monitor names and refresh rates.
+    let tone_mapped = display.is_some_and(|d| {
+        if agent { SCREENS.lock().iter().any(|s| s.id == d.id && s.hdr) } else { screens().iter().any(|s| s.id == d.id && s.hdr) }
+    });
+    Ok((WindowGrab { image, screen_rect, tone_mapped, shadow }, scale))
 }
 
 /// Where the window body sits inside a capture with the system shadow: centred sideways, and vertically from the first
@@ -546,12 +687,12 @@ fn shadow_offset(image: &RgbaImage, frame: Rect) -> (i32, i32) {
 
 /// Whether a system prompt window is on screen: the screen capture approval, a Gatekeeper or a password prompt.
 pub(crate) fn system_alert_on_screen() -> bool {
-    window_list(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID).iter().any(|w| {
-        w.alpha > 0.0
+    window_list(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID).any(|w| {
+        w.alpha() > 0.0
             && w.bounds.size.width > 1.0
             && w.bounds.size.height > 1.0
             // The owner name is the process name; the executable's file name also holds where a name is localised.
-            && (ALERT_PROCESSES.contains(&w.owner.as_str()) || exe_name(w.pid).is_some_and(|n| ALERT_PROCESSES.contains(&n.as_str())))
+            && (ALERT_PROCESSES.contains(&w.owner().as_str()) || exe_name(w.pid).is_some_and(|n| ALERT_PROCESSES.contains(&n.as_str())))
     })
 }
 

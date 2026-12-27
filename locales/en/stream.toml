@@ -1,0 +1,5 @@
+[stream]
+unsupported = "live window capture (requires macOS 14 or later)"
+unavailable = "The window stream stopped or could no longer deliver a picture. Check the window and start a new stream."
+identity = "Window {id} now belongs to a different process. Run list_windows again and choose the intended window."
+permission = "For live capture, allow Screen Recording for {host} in System Settings under Privacy & Security. To use individual screenshots, set live to false."

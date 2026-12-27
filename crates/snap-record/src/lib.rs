@@ -34,7 +34,43 @@ pub mod slideshow;
 mod webpenc;
 
 pub use ffmpeg::{ffmpeg_path, set_ffmpeg_enabled, set_ffmpeg_path};
+#[cfg(target_os = "macos")]
+pub use platform::WindowStream;
 pub use recorder::Recorder;
+
+/// The newest complete picture from a window stream, in straight sRGB RGBA.
+pub struct WindowFrame {
+    pub image: snap_core::RgbaImage,
+    pub scale_factor: f32,
+    /// Starts at one for each stream. An idle window retains its last picture and sequence.
+    pub sequence: u64,
+    /// When the window server displayed this picture, including delivery latency.
+    pub displayed_at: std::time::Instant,
+}
+
+/// A single-window live source. Native streaming currently requires macOS 14 or newer.
+#[cfg(not(target_os = "macos"))]
+pub struct WindowStream {
+    _private: (),
+}
+
+#[cfg(not(target_os = "macos"))]
+impl WindowStream {
+    /// Start a stream scoped to the specified window and process.
+    pub fn open(_id: u64, _pid: u32) -> Result<Self> {
+        Err(snap_core::Error::unsupported(snap_core::t("stream.unsupported")))
+    }
+
+    /// Whether this backend still delivers live pictures.
+    pub fn is_running(&self) -> bool {
+        false
+    }
+
+    /// Read the latest picture unless its sequence matches `previous`.
+    pub fn latest(&self, _previous: Option<u64>) -> Result<Option<WindowFrame>> {
+        Err(snap_core::Error::unsupported(snap_core::t("stream.unsupported")))
+    }
+}
 
 /// What to record. Coordinates are physical pixels in virtual-desktop space.
 #[derive(Debug, Clone, PartialEq)]

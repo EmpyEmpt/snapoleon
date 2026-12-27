@@ -1,0 +1,5 @@
+[quiet]
+ambiguous = "Several windows match. Choose a window by ID from this list: {ids}."
+target = "Specify a window, display, or screen region."
+update = "Update and restart the Snapoleon app to use precise window matching and quiet capture."
+invalid_image = "Snapoleon returned an incomplete screenshot. Try again."

@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{collections::HashMap, fmt};
 
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
@@ -79,13 +79,42 @@ pub struct WindowInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowMapping {
     pub class_name: String,
+    /// Win32 GetParent result. A top-level popup can report its owner here.
     pub parent_id: Option<u64>,
+    /// Native owner, including a menu's owner control when reported by its thread.
     pub owner_id: Option<u64>,
+    /// Top-level window containing that owner. The control itself may have no list row.
+    #[serde(default)]
+    pub owner_window_id: Option<u64>,
+    /// Outermost owner, or the window itself if unowned.
     pub root_owner_id: Option<u64>,
     /// The DPI seen by the target, which can differ from the display's DPI.
     pub window_dpi: u32,
     /// Physical origin and effective DPI of the display containing most of the window.
     pub monitor: Option<(Point, u32)>,
+}
+
+/// One ownership chain from a window enumeration. The root may itself be hidden.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WindowGroup {
+    pub root_owner_id: u64,
+    pub window_ids: Vec<u64>,
+}
+
+/// Keep both groups and their members in front-to-back order. Windows with no
+/// ownership information stand alone, even if they belong to the same process.
+pub fn window_groups(windows: &[WindowInfo]) -> Vec<WindowGroup> {
+    let mut groups = Vec::new();
+    let mut indices = HashMap::new();
+    for window in windows {
+        let root = window.mapping.as_ref().and_then(|m| m.root_owner_id).unwrap_or(window.id);
+        let index = indices.entry(root).or_insert_with(|| {
+            groups.push(WindowGroup { root_owner_id: root, window_ids: Vec::new() });
+            groups.len() - 1
+        });
+        groups[*index].window_ids.push(window.id);
+    }
+    groups
 }
 
 /// What was on screen when the capture happened. Feeds history search,

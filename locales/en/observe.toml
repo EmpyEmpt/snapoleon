@@ -1,0 +1,4 @@
+[observe]
+invalid = "Missing or invalid argument ‘{name}’."
+batch = "A capture worker stopped before returning a frame."
+identity = "The window or crop changed. Use the same window and region as the reference or choose a new reference."

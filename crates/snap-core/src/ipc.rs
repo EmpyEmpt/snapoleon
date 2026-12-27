@@ -62,6 +62,14 @@ pub enum Request {
         cursor: bool,
         out: String,
     },
+    /// Quiet agent capture to a private, temporary RGBA file. A distinct command makes older apps reject
+    /// observations instead of using their normal capture settings or guessing a window.
+    #[cfg(target_os = "macos")]
+    Observe {
+        target: GrabTarget,
+        /// Identifies the client's open, empty file in the per-user temporary directory.
+        nonce: u64,
+    },
     /// The running app's version and privacy permissions, answered in [`Response::status`].
     Status,
 }
@@ -77,7 +85,8 @@ pub enum GrabTarget {
     Window {
         id: u64,
     },
-    /// The first window whose title, then app name, contains this text (case-insensitive).
+    /// A unique title or app name. Older apps must reject this target, since they pick the first match.
+    #[serde(rename = "unique_window", alias = "window_titled")]
     WindowTitled {
         title: String,
     },
@@ -90,7 +99,12 @@ pub enum GrabTarget {
 /// Everything about a grabbed capture except its pixels, which are in the file the request named.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GrabInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_at_ms: Option<i64>,
     pub kind: CaptureKind,
+    /// Set for raw RGBA observations. A window's backing image can differ from its on-screen size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixel_size: Option<(u32, u32)>,
     pub screen_rect: Rect,
     pub scale_factor: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,7 +160,7 @@ pub struct Response {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// The answer to [`Request::Grab`]; the image is the file at `path`.
+    /// The answer to a grab or observation. Only regular grabs return a named file at `path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grab: Option<GrabInfo>,
     /// The answer to [`Request::Status`].

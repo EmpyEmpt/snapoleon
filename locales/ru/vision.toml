@@ -1,0 +1,6 @@
+[vision.error]
+image = "Не удалось подготовить изображение для Apple Vision."
+flag = "Для параметра {name} укажите true или false."
+query = "Введите непустую строку для поиска на изображении."
+format = "Выберите формат результата распознавания: text, lines, words, markdown_table или tsv."
+query_table = "Поиск доступен в форматах text, lines и words. Чтобы извлечь таблицу, уберите параметр query."

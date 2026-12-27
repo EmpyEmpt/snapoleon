@@ -69,13 +69,13 @@ monitor's rectangle and scale factor. On macOS, where other tools use points, di
 snapoleon list monitors                    # 0  Built-in Retina Display  0,0,3024,1964  2x  primary
 snapoleon list windows                     # 4182  Safari  Snapoleon - GitHub  0,74,3024,1890
 snapoleon capture --region 0,0,1200,800 --out part.png
-snapoleon capture --window Safari --out page.png    # title, then app name, case-insensitive
+snapoleon capture --window Safari --out page.png    # title or app name, case-insensitive
 snapoleon capture --window-id 4182 --out page.png --json
 ```
 
-Choose an ID from a fresh list when names overlap or a window has no title. A closed window returns an error.
-Run `list windows` or MCP `list_windows` again to choose a current ID. A successful window capture can include
-a shadow, so use `screen_rect` for the image origin and the `window` object for the visible frame.
+Headless title lookup checks exact title and app-name matches before substrings. If several windows match
+or a target closes, run `list windows` or MCP `list_windows` again to choose a current ID. A CLI capture can
+include a shadow, so use `screen_rect` for the image origin and the `window` object for the visible frame.
 
 ### Windows menus, dialogs and scaling
 
@@ -89,10 +89,11 @@ everything visible over the parent, use a region capture. That includes any unre
 | Field | Meaning |
 |---|---|
 | `class_name`, `owner_id`, `parent_id`, `root_owner_id` | Win32 class and relationships. Group by root owner. A popup's parent can be its owner. Missing relationships are null. |
+| `owner_window_id` | Top-level window containing the owner. A native menu may report a child control as its raw `owner_id`. |
 | `physical_rect` | Visible frame in desktop pixels, with `x`, `y`, `w`, `h`. |
-| `monitor_origin`, `scale_factor` | Desktop pixel origin of the display containing most of the window, and physical pixels per device-independent pixel (DIP). |
+| `monitor_origin`, `monitor_dpi`, `scale_factor` | Desktop pixel origin of the display containing most of the window, its effective DPI and physical pixels per device-independent pixel (DIP). |
 | `logical_rect` | Frame in DIPs relative to that monitor's origin. |
-| `window_dpi` | DPI as seen by the target application. A DPI-unaware process can report 96 on a scaled display. |
+| `window_dpi`, `window_scale_factor` | DPI as seen by the target application and its ratio to 96 DPI. A DPI-unaware process can report 96 on a scaled display. |
 
 For each axis, `desktop_px = monitor_origin + logical_coordinate × scale_factor`. At 125% scaling a 100-DIP
 offset is 125 physical pixels. For a window-local offset, start at `physical_rect` instead. MCP's top-level
@@ -142,11 +143,13 @@ installs the same kind of script.
 process. A headless command run from Terminal, iTerm, an editor or an agent host (Claude, Codex) is therefore checked
 as that app, not as Snapoleon, and Snapoleon's own grant does not apply to it. Snapoleon handles this for you:
 
-- A headless capture (`capture --region|--window|--window-id|--monitor|--all|--element`, and the MCP capture tools) that may not
-  read the screen asks the running app to take the screenshot instead and reads it back from a temporary file. When
-  the app is not running and the command runs from inside `Snapoleon.app` (directly or through the PATH script), it
-  starts the app in the background first. Only the app then needs Screen Recording.
-- When neither is possible (a bare `cargo build` binary with no app running), the error names the app that needs the
+- A CLI capture with a target can ask the running Snapoleon app to take the screenshot through a temporary
+  file. If the app is closed, a command launched from inside `Snapoleon.app` (directly or through the PATH
+  script) can start it in the background. Only the app then needs Screen Recording.
+- Ordinary MCP screenshots can use that grant through a compatible Snapoleon app **already running**
+  on the Mac. MCP never launches the app. For [live streams](MCP.md#live-frames-and-permissions)
+  the host itself needs Screen Recording.
+- If the relay is unavailable (for example a bare build with no app running), the error names the app that needs the
   permission, for example `Terminal`.
 - `record` with a target cannot be handed over, so it needs Screen Recording for the app that started it.
 - A GUI start from a terminal (`snapoleon`, `snapoleon capture` without a target, `snapoleon capture --pipeline ...`)
@@ -180,29 +183,34 @@ target. Everything after `?` is ignored, so a link cannot carry a region, window
 ## MCP
 
 `snapoleon mcp` speaks the Model Context Protocol (JSON-RPC 2.0, one message per line) on stdio, protocol versions
-2025-06-18, 2025-03-26 and 2024-11-05. The tools only read: `save_to` writes a new file and never replaces one.
+2025-06-18, 2025-03-26 and 2024-11-05. Call `tools/list` for the installed server's argument schemas.
 
-| Tool | Arguments | Returns |
-|---|---|---|
-| `list_monitors` | none | `index`, `name`, `x`, `y`, `width`, `height`, `scale_factor`, `primary`, `hdr`, `refresh_hz` |
-| `list_windows` | none | front to back: `id`, `title`, `app`, `pid`, `x`, `y`, `width`, `height`, `z`, `minimized`; plus `screen_recording` and, when titles are hidden, a `hint` |
-| `capture_screen` | `monitor` (default: primary), `save_to` | the image and `capture_id`, `width`, `height`, `screen_rect`, `scale`, `app`, `window_title`, `file` |
-| `capture_window` | `title` (part of the title or app name) or `id`, `save_to` | as `capture_screen`, plus `window` when available, including [Windows ownership and DPI](#windows-menus-dialogs-and-scaling) |
-| `capture_region` | `x`, `y`, `w`, `h`, `save_to` | as `capture_screen` |
-| `ocr_image` | `path` or `capture_id`, `format`: `text`, `markdown_table`, `tsv`, `lines` | the text, or lines with boxes |
-| `decode_codes` | `path` or `capture_id` | `codes` with `format`, `text`, `rect` |
-| `search_history` | `query`, `limit` (1 to 50, default 10) | library entries with a text snippet, file and links |
-| `get_capture` | `id` (a `capture_id` or a history id), `save_to` | the image and its details |
-| `permissions` | none | the privacy permissions of the server and of the running app, the server's host app and a `hint` |
+See **[Observing a window](MCP.md)** for one-call waits, changed areas, crop coordinates, masking, frame
+retention and cancellation. The tools observe the desktop without sending clicks or keystrokes.
 
-Coordinates are physical pixels, as on the command line. The image a tool returns is scaled down to at most 1568 px
-on the long side (`scale` is the factor); pass `save_to` with an absolute path to also get the full-resolution image
-as a PNG, JPEG or WebP file (by its extension), whose path comes back as `file`. The last four captures of a session
-can be referred to by `capture_id`.
+| Tool | Use |
+|---|---|
+| `permissions` | Check the server and running app separately. See [macOS](#macos) and [Windows](#windows). |
+| `list_monitors`, `list_windows` | Get display geometry or window IDs in front-to-back order. Filter windows by `query` or `pid`. |
+| `capture_screen`, `capture_region` | Capture one `monitor` (primary by default) or a desktop rectangle with `x`, `y`, `w`, `h`. |
+| `capture_window` | Select a window by `window` or `id`, or match a `title`. Use `region` for a local crop or `since_id` for changes. |
+| `capture_windows` | Supply `ids` for up to six distinct windows in one call. |
+| `watch_window` | Wait for a condition or collect samples within a time limit. |
+| `stop_watch` | Release a live window stream by window `id`. |
+| `inspect_window` | Find accessible controls by `role` or `query` on macOS and Windows. |
+| `get_capture`, `pin_capture` | Retrieve a session or library image by `id`, or protect a session capture from eviction. |
+| `diff_captures` | Compare `before_id` and `after_id` without taking another screenshot. |
+| `ocr_image` | Read a `path` or `capture_id` as `text`, `markdown_table`, `tsv`, `lines` or `words`. |
+| `decode_codes` | Read QR codes and barcodes from a `path` or `capture_id`. |
+| `search_history` | Search the library by `query` with `limit` from 1 to 50 (default 10). |
+| `profile` | Inspect the previous reply's serialized size and server-side delivery times. |
 
-On macOS the server process belongs to the app that started it, so its own permissions are that app's. Captures go
-through the Snapoleon app when the server may not read the screen (see [macOS](#macos)), which is why the app's
-Screen Recording is the one to grant. Call `permissions` to see both.
+For a screenshot, choose `output` of `image`, `metadata` or `text` (OCR). PNG previews default to a
+maximum long side of 1568 px. Set `max_side` from 64 to 4096 to change that limit. Use `save_to`
+with a new absolute path for a full-resolution PNG, JPEG or WebP file. It never replaces an existing
+file. With `save_to` the default output is metadata. Request `"output":"image"` for a preview as well.
+
+### Connect a client
 
 Claude Code:
 

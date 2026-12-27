@@ -4,7 +4,7 @@ use snap_core::{Capture, CaptureContext, CaptureKind, Error, Point, Rect, Result
 
 use crate::{
     CaptureOptions, Frozen, MonitorInfo, WindowInfo, blit,
-    platform::{self, Grab},
+    platform::{self, Grab, WindowGrab},
 };
 
 /// Shadow margin for window captures, in physical pixels at 100 % scale.
@@ -58,18 +58,17 @@ fn grab_area(monitors: &[MonitorInfo], area: Rect, o: &CaptureOptions) -> Result
     // Only the part that lies on a monitor has pixels; a request for more (a huge region from a
     // script or MCP client) must not allocate the whole rect.
     let area = parts.iter().map(|(_, r)| *r).reduce(Rect::union).unwrap_or(area);
-    let grabs = grab_parts(&parts, o)?;
+    let mut grabs = grab_parts(&parts, o)?;
     let tone_mapped = grabs.iter().any(|g| g.tone_mapped);
 
-    let mut image = match (parts.as_slice(), grabs.as_slice()) {
-        ([(_, r)], [g]) if *r == area => g.image.clone(),
-        _ => {
-            let mut out = RgbaImage::new(area.w, area.h);
-            for ((_, r), g) in parts.iter().zip(&grabs) {
-                blit::copy(&g.image, Rect::new(0, 0, r.w, r.h), &mut out, r.relative_to(area.origin()).origin());
-            }
-            out
+    let mut image = if let [grab] = grabs.as_mut_slice() {
+        std::mem::take(&mut grab.image)
+    } else {
+        let mut out = RgbaImage::new(area.w, area.h);
+        for ((_, r), g) in parts.iter().zip(&grabs) {
+            blit::copy(&g.image, Rect::new(0, 0, r.w, r.h), &mut out, r.relative_to(area.origin()).origin());
         }
+        out
     };
     if o.include_cursor {
         draw_cursor(&mut image, area.origin());
@@ -94,10 +93,7 @@ pub(crate) fn area_pixels(monitors: &[MonitorInfo], area: Rect, o: &CaptureOptio
 }
 
 pub(crate) fn capture_window(id: u64, o: &CaptureOptions) -> Result<Capture> {
-    let (grab, info) = rayon::join(
-        || platform::grab_window(id, o),
-        || crate::windows_with_transients().ok().and_then(|ws| ws.into_iter().find(|w| w.id == id)),
-    );
+    let (grab, info) = rayon::join(|| platform::grab_window(id, o), || crate::window_by_id(id).ok());
     let grab = grab?;
     // The coordinate mapping and the window pixels come from concurrent OS calls.
     #[cfg(windows)]
@@ -106,7 +102,22 @@ pub(crate) fn capture_window(id: u64, o: &CaptureOptions) -> Result<Capture> {
     }
     let monitors = platform::monitors().unwrap_or_default();
     let scale = dominant(&monitors, grab.screen_rect).map_or(1.0, |m| m.scale_factor);
+    let mut cap = finish_window(grab, info, o, scale, true);
+    cap.context.monitor_name = dominant(&monitors, cap.screen_rect).map(|m| m.name.clone());
+    Ok(cap)
+}
 
+pub(crate) fn capture_window_for_agent(id: u64, o: &CaptureOptions) -> Result<Capture> {
+    #[cfg(target_os = "macos")]
+    {
+        let (grab, info, scale) = platform::grab_window_for_agent(id, o)?;
+        Ok(finish_window(grab, info, o, scale, false))
+    }
+    #[cfg(not(target_os = "macos"))]
+    capture_window(id, o)
+}
+
+fn finish_window(grab: WindowGrab, info: Option<WindowInfo>, o: &CaptureOptions, scale: f32, with_url: bool) -> Capture {
     let (mut image, mut screen_rect) = (grab.image, grab.screen_rect);
     if o.window_shadow && !grab.shadow {
         let margin = (SHADOW_MARGIN * scale).round() as u32;
@@ -119,10 +130,9 @@ pub(crate) fn capture_window(id: u64, o: &CaptureOptions) -> Result<Capture> {
 
     let mut cap = Capture::new(CaptureKind::Window, image, screen_rect, scale);
     cap.tone_mapped = grab.tone_mapped;
-    cap.context = info.as_ref().map(|w| window_context(w, true)).unwrap_or_default();
+    cap.context = info.as_ref().map(|w| window_context(w, with_url)).unwrap_or_default();
     cap.window = info.map(Box::new);
-    cap.context.monitor_name = dominant(&monitors, screen_rect).map(|m| m.name.clone());
-    Ok(cap)
+    cap
 }
 
 pub(crate) fn freeze(o: &CaptureOptions) -> Result<Frozen> {

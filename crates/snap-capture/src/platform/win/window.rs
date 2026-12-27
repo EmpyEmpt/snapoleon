@@ -13,7 +13,7 @@ use windows::{
         UI::{
             HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
             WindowsAndMessaging::{
-                EnumChildWindows, EnumWindows, GA_ROOTOWNER, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
+                EnumChildWindows, EnumWindows, GA_ROOT, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
                 GetForegroundWindow, GetGUIThreadInfo, GetParent, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
                 GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WINDOWPLACEMENT, WS_EX_APPWINDOW,
                 WS_EX_TOOLWINDOW,
@@ -122,7 +122,25 @@ fn owner(h: HWND, class: &str) -> Option<HWND> {
     }
     let mut info = GUITHREADINFO { cbSize: mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
     unsafe { GetGUIThreadInfo(thread, &mut info) }.ok()?;
-    (!info.hwndMenuOwner.is_invalid()).then_some(info.hwndMenuOwner)
+    (!info.hwndMenuOwner.is_invalid() && info.hwndMenuOwner != h).then_some(info.hwndMenuOwner)
+}
+
+fn top_level(h: HWND) -> Option<HWND> {
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    (!root.is_invalid()).then_some(root)
+}
+
+/// GA_ROOTOWNER follows GetParent, which can stop at an owned overlapped window.
+/// Follow explicit owners instead, promoting any menu-owner control to its top-level window.
+fn root_owner(mut h: HWND) -> Option<HWND> {
+    // Menus can close and their handles be reused while we walk the chain.
+    for _ in 0..32 {
+        let Some(next) = owner(h, &class_name(h)) else {
+            return unsafe { IsWindow(Some(h)) }.as_bool().then_some(h);
+        };
+        h = top_level(next)?;
+    }
+    None
 }
 
 /// GetDpiForWindow can return 96 for a DPI-unaware target on a scaled display.
@@ -149,8 +167,8 @@ fn describe(h: HWND, own_pid: u32, desktop: Rect, with_transients: bool) -> Opti
     if tool && !with_transients {
         return None;
     }
-    let mut pid = pid_of(h);
-    if pid == 0 || pid == own_pid || is_cloaked(h) {
+    let host_pid = pid_of(h);
+    if host_pid == 0 || host_pid == own_pid || is_cloaked(h) {
         return None;
     }
     let class = class_name(h);
@@ -168,11 +186,9 @@ fn describe(h: HWND, own_pid: u32, desktop: Rect, with_transients: bool) -> Opti
     if rect.is_empty() || (!minimized && rect.intersect(desktop).is_none()) {
         return None;
     }
-    if class == "ApplicationFrameWindow" {
-        pid = hosted_app_pid(h, pid);
-        if pid == own_pid {
-            return None;
-        }
+    let pid = if class == "ApplicationFrameWindow" { hosted_app_pid(h, host_pid) } else { host_pid };
+    if pid == own_pid {
+        return None;
     }
     let app = process::app_info(pid);
     let app_name = if app.name.is_empty() { class.clone() } else { app.name };
@@ -181,18 +197,23 @@ fn describe(h: HWND, own_pid: u32, desktop: Rect, with_transients: bool) -> Opti
         if window_dpi == 0 {
             return None;
         }
-        let root = unsafe { GetAncestor(owner.unwrap_or(h), GA_ROOTOWNER) };
+        let owner_window = owner.and_then(top_level);
+        let root = if owner.is_some() { owner_window.and_then(root_owner) } else { Some(h) };
         Some(WindowMapping {
             class_name: class,
             owner_id: owner.map(id_of),
+            owner_window_id: owner_window.map(id_of),
             parent_id: unsafe { GetParent(h) }.ok().map(id_of),
-            root_owner_id: (!root.is_invalid()).then(|| id_of(root)),
+            root_owner_id: root.map(id_of),
             window_dpi,
             monitor: if minimized { None } else { display(h) },
         })
     } else {
         None
     };
+    if with_transients && pid_of(h) != host_pid {
+        return None;
+    }
     Some(WindowInfo { id: id_of(h), pid, title, app_name, app_id: app.exe, rect, z: 0, minimized, mapping })
 }
 

@@ -85,6 +85,13 @@ pub fn capture_rect(r: Rect, o: &CaptureOptions) -> Result<Capture>;  // may spa
 pub fn capture_rect_pixels(r: Rect, o: &CaptureOptions) -> Result<RgbaImage>; // pixels only, no context (scroll frames)
 pub fn capture_window(id: u64, o: &CaptureOptions) -> Result<Capture>;// works when occluded where the OS allows (WGC / ScreenCaptureKit / XComposite)
 
+pub fn capture_window_for_agent(id: u64, o: &CaptureOptions) -> Result<Capture>;
+pub struct InspectOptions { pub role: Option<String>, pub name: Option<String>, pub limit: usize }
+pub struct InspectedElement { pub role: String, pub name: String, pub enabled: Option<bool>,
+                              pub selected: Option<bool>, pub checked: Option<bool>, pub rect: Option<Rect> } // window-local px
+pub struct Inspection { pub elements: Vec<InspectedElement>, pub dialog: bool, pub truncated: bool }
+pub fn inspect_window(window: &WindowInfo, options: &InspectOptions) -> Result<Inspection>; // macOS AX and Windows UIA
+
 /// Instant snapshot for the selection overlay: every monitor image + window list + cursor.
 pub struct Frozen { pub monitors: Vec<(MonitorInfo, RgbaImage)>, pub windows: Vec<WindowInfo>, pub cursor: Point, pub taken_at_ms: i64 }
 pub fn freeze(o: &CaptureOptions) -> Result<Frozen>;
@@ -239,6 +246,9 @@ pub struct OcrResult { pub lines: Vec<OcrLine>, pub language: Option<String>, pu
 impl OcrResult { pub fn text(&self) -> String; /* paragraphs by vertical gaps */ pub fn to_markdown_table(&self) -> Option<String>;
                  pub fn to_tsv(&self) -> Option<String>; pub fn is_empty(&self) -> bool; }
 pub fn recognize(img: &RgbaImage, s: &OcrSettings) -> Result<OcrResult>;     // blocking; upscales small text ×2 for accuracy
+pub struct OcrOptions { pub fast: bool, pub literal: bool } // per-request Apple Vision controls
+pub fn recognize_with_options(img: &RgbaImage, s: &OcrSettings, options: OcrOptions) -> Result<OcrResult>;
+pub fn recognize_shared(img: &Arc<RgbaImage>, s: &OcrSettings, options: OcrOptions) -> Result<OcrResult>;
 pub fn engines() -> Vec<EngineStatus { engine: OcrEngine, available: bool, note: String }>;
 pub fn native_languages() -> Vec<String>;
 pub mod codes {
@@ -364,6 +374,13 @@ pub mod sound { pub fn shutter(); }                               // tiny embedd
 ## snap-record
 
 ```rust
+pub struct WindowFrame { pub image: RgbaImage, pub scale_factor: f32, pub sequence: u64, pub displayed_at: std::time::Instant }
+pub struct WindowStream; // macOS 14+, silent, cursor-free, stops on drop
+impl WindowStream {
+    pub fn open(id: u64, pid: u32) -> Result<Self>;
+    pub fn is_running(&self) -> bool;
+    pub fn latest(&self, previous: Option<u64>) -> Result<Option<WindowFrame>>; // None if sequence is unchanged
+}
 pub enum RecordTarget { Region(Rect), Monitor(usize), Window(u64) }
 pub struct RecordOptions { pub target: RecordTarget, pub format: VideoFormat, pub fps: u32, pub bitrate: u32, pub system_audio: bool,
     pub microphone: bool, pub mic_device: Option<String>, pub show_cursor: bool, pub highlight_clicks: bool, pub show_keystrokes: bool,
@@ -491,9 +508,20 @@ pub trait PipelineUi: Sync { fn annotate(&self, cap: &Capture) -> Result<Option<
 pub struct HeadlessUi;  // for CLI/MCP: annotate = pass-through, pin = no-op, notify = stderr
 pub struct Outcome { pub file: Option<PathBuf>, pub url: Option<String>, pub text: Option<String>, pub codes: Vec<Code>, pub alt_text: Option<String> }
 pub mod steps { /* step-capture session: shots + captions + click points → Markdown / HTML (self-contained) / MP4 slideshow, AI how-to */ }
-pub mod mcp { pub fn serve_stdio(engine: Engine) -> Result<()>; }   // JSON-RPC 2.0 MCP: tools list_monitors, list_windows, capture_screen, capture_window, capture_region, ocr_image, decode_codes, search_history, get_capture
+pub mod mcp { pub fn serve_stdio(engine: Engine) -> Result<()>; }   // newline-delimited JSON-RPC 2.0
 pub mod cli { pub fn run(args: Cli) -> Result<i32>; }               // clap; forwards to the running instance over IPC when it can
 ```
+
+### MCP session
+
+See [tool discovery and setup](CLI.md#mcp) and [observation examples](MCP.md). A stdio connection
+owns its capture IDs, pins, derived previews, OCR cache and live streams. The server processes ordinary
+calls in order and runs bounded `watch_window` calls on workers. A watch produces one final reply.
+`notifications/cancelled` addresses a request by JSON-RPC ID. Disconnect cancels workers.
+
+Use source pixels for masks, comparisons and crops. Apply masks before storing a new capture, encoding
+a preview or saving a file. Accessibility labels are drawn on the preview only. Preserve the capture's
+geometry so a later lookup can map pixels even if the window has since moved.
 
 ## apps/snapoleon (GUI)
 

@@ -21,7 +21,7 @@ members = [
 default-members = ["apps/snapoleon"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/EmpyEmpt/snapoleon"
@@ -74,6 +74,12 @@ strip = true
 # (`App::with_view` catches the panic and closes it), not every hotkey until the user notices and restarts it.
 
 # Hot pixel code stays at full speed: image processing and encoding, OCR/barcode preprocessing, recording, rasterizing.
+[profile.release.package.snap-engine]
+opt-level = 3
+[profile.release.package.snap-capture]
+opt-level = 3
+[profile.release.package.base64]
+opt-level = 3
 [profile.release.package.snap-image]
 opt-level = 3
 [profile.release.package.snap-annotate]

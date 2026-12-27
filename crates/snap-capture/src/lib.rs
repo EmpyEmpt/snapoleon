@@ -9,12 +9,14 @@
 
 mod blit;
 mod compose;
+mod inspect;
 mod labels;
 mod platform;
 mod types;
 
 use snap_core::{Capture, CaptureContext, CaptureKind, Error, Point, Rect, Result, RgbaImage};
 
+pub use inspect::{InspectOptions, InspectedElement, Inspection, inspect_window};
 pub use labels::{monitor_label, role_label};
 pub use snap_core::capture::{WindowInfo, WindowMapping};
 pub use types::{CaptureOptions, ElementInfo, Frozen, MonitorInfo};
@@ -53,6 +55,15 @@ pub fn windows_with_transients() -> Result<Vec<WindowInfo>> {
     return platform::windows_with_transients();
     #[cfg(not(windows))]
     platform::windows()
+}
+
+/// Look up a visible agent target by native ID without building the full window list on macOS.
+pub fn window_by_id(id: u64) -> Result<WindowInfo> {
+    ensure_dpi_aware();
+    #[cfg(target_os = "macos")]
+    return platform::window_by_id(id);
+    #[cfg(not(target_os = "macos"))]
+    windows_with_transients()?.into_iter().find(|w| w.id == id).ok_or_else(|| labels::missing_window(id))
 }
 
 /// The focused top-level window, when it is one of [`windows`].
@@ -109,6 +120,12 @@ pub fn capture_rect_pixels(r: Rect, o: &CaptureOptions) -> Result<RgbaImage> {
 pub fn capture_window(id: u64, o: &CaptureOptions) -> Result<Capture> {
     ensure_dpi_aware();
     compose::capture_window(id, o)
+}
+
+/// Window pixels and geometry for agents. Skips browser URL and monitor-name lookups on macOS.
+pub fn capture_window_for_agent(id: u64, o: &CaptureOptions) -> Result<Capture> {
+    ensure_dpi_aware();
+    compose::capture_window_for_agent(id, o)
 }
 
 /// Every monitor image plus the window list and cursor, taken as close together as possible.

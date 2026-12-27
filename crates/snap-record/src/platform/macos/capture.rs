@@ -17,7 +17,8 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol};
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCDisplay, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamOutput, SCStreamOutputType, SCWindow,
+    SCContentFilter, SCDisplay, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamOutput, SCStreamOutputType,
+    SCWindow,
 };
 use parking_lot::Mutex;
 use snap_core::{Error, Point, Result, geom::PointLayout, t, tf};
@@ -29,6 +30,9 @@ use crate::{
     platform::{FrameSlot, FrameSource, OriginFn, SourceSpec},
 };
 
+mod live;
+pub use live::WindowStream;
+
 /// `SCStreamErrorUserDeclined`: the user has not granted Screen Recording permission.
 const USER_DECLINED: isize = -3801;
 
@@ -37,9 +41,13 @@ struct AudioFeed {
     resampler: Mutex<Option<Resampler>>,
 }
 
+enum Video {
+    Recording { slot: Arc<FrameSlot>, size: (u32, u32) },
+    Live(Arc<live::Latest>),
+}
+
 struct OutputState {
-    slot: Arc<FrameSlot>,
-    size: (u32, u32),
+    video: Video,
     audio: Option<AudioFeed>,
     first: Mutex<Option<crossbeam_channel::Sender<()>>>,
 }
@@ -53,6 +61,17 @@ define_class!(
 
     // SAFETY: NSObjectProtocol has no safety requirements.
     unsafe impl NSObjectProtocol for StreamOutput {}
+
+    // SAFETY: the method signature matches the SCStreamDelegate protocol.
+    unsafe impl SCStreamDelegate for StreamOutput {
+        #[unsafe(method(stream:didStopWithError:))]
+        fn stopped(&self, _stream: &SCStream, _error: &NSError) {
+            if let Video::Live(latest) = &self.ivars().video {
+                latest.invalidate();
+                self.ivars().first.lock().take();
+            }
+        }
+    }
 
     // SAFETY: the method signature matches the SCStreamOutput protocol.
     unsafe impl SCStreamOutput for StreamOutput {
@@ -76,6 +95,17 @@ impl StreamOutput {
 
     fn video(&self, buffer: &CMSampleBuffer) {
         let st = self.ivars();
+        let (slot, size) = match &st.video {
+            Video::Recording { slot, size } => (slot, size),
+            Video::Live(latest) => {
+                if latest.publish(buffer)
+                    && let Some(tx) = st.first.lock().take()
+                {
+                    let _ = tx.send(());
+                }
+                return;
+            }
+        };
         // SAFETY: the sample buffer is valid for the duration of the callback; the pixel buffer is
         // locked while its rows are copied.
         unsafe {
@@ -88,9 +118,9 @@ impl StreamOutput {
             let base = CVPixelBufferGetBaseAddress(&pixels) as *const u8;
             if !base.is_null() {
                 let src = std::slice::from_raw_parts(base, stride * h);
-                let mut frame = Frame::black(st.size.0, st.size.1);
+                let mut frame = Frame::black(size.0, size.1);
                 frame.blit(src, stride, w as u32, h as u32, 0, 0);
-                st.slot.set(frame);
+                slot.set(frame);
                 if let Some(tx) = st.first.lock().take() {
                     let _ = tx.send(());
                 }
@@ -106,19 +136,22 @@ impl StreamOutput {
     }
 }
 
-struct MacSource {
+struct Session {
     stream: Retained<SCStream>,
     _output: Retained<StreamOutput>,
     _queue: DispatchRetained<DispatchQueue>,
+}
+
+// SAFETY: only stopCapture is called after handoff. The output's state is synchronised with its queues.
+unsafe impl Send for Session {}
+
+struct MacSource {
+    _session: Session,
     size: (u32, u32),
     origin: Point,
     scale: f32,
     audio: Option<Ring>,
 }
-
-// SAFETY: the retained Objective-C objects are only used through thread-safe SCStream calls
-// (start/stop) and are never touched from the capture queue after being handed over.
-unsafe impl Send for MacSource {}
 
 impl FrameSource for MacSource {
     fn size(&self) -> (u32, u32) {
@@ -142,6 +175,12 @@ impl FrameSource for MacSource {
     }
 
     fn stop(self: Box<Self>) {
+        drop(self);
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
         let (tx, rx) = crossbeam_channel::bounded::<()>(1);
         let done = RcBlock::new(move |_err: *mut NSError| {
             let _ = tx.send(());
@@ -320,23 +359,31 @@ pub(crate) fn open_source(spec: &SourceSpec, slot: Arc<FrameSlot>) -> Result<Box
     };
 
     let audio_ring = spec.system_audio.then(Ring::default);
+    let video = Video::Recording { slot, size: size_px };
+    let session = start_stream(&filter, &config, video, audio_ring.clone())?;
+    Ok(Box::new(MacSource { _session: session, size: size_px, origin: origin_px, scale: scale as f32, audio: audio_ring }))
+}
+
+fn start_stream(filter: &SCContentFilter, config: &SCStreamConfiguration, video: Video, audio: Option<Ring>) -> Result<Session> {
     let (first_tx, first_rx) = crossbeam_channel::bounded::<()>(1);
+    let system_audio = audio.is_some();
+    let live = matches!(video, Video::Live(_));
     let output = StreamOutput::new(OutputState {
-        slot,
-        size: size_px,
-        audio: audio_ring.clone().map(|ring| AudioFeed { ring, resampler: Mutex::new(None) }),
+        video,
+        audio: audio.map(|ring| AudioFeed { ring, resampler: Mutex::new(None) }),
         first: Mutex::new(Some(first_tx)),
     });
     let queue = DispatchQueue::new("app.snapoleon.record.capture", None);
 
     // SAFETY: stream construction, output registration and start follow the documented sequence.
     let stream = unsafe {
-        let stream = SCStream::initWithFilter_configuration_delegate(SCStream::alloc(), &filter, &config, None);
+        let delegate = live.then(|| ProtocolObject::from_ref(&*output));
+        let stream = SCStream::initWithFilter_configuration_delegate(SCStream::alloc(), filter, config, delegate);
         let proto = ProtocolObject::from_ref(&*output);
         stream
             .addStreamOutput_type_sampleHandlerQueue_error(proto, SCStreamOutputType::Screen, Some(&queue))
             .map_err(|e| Error::Other(anyhow!("add video output: {}", e.localizedDescription())))?;
-        if spec.system_audio {
+        if system_audio {
             stream
                 .addStreamOutput_type_sampleHandlerQueue_error(proto, SCStreamOutputType::Audio, Some(&queue))
                 .map_err(|e| Error::Other(anyhow!("add audio output: {}", e.localizedDescription())))?;
@@ -347,26 +394,18 @@ pub(crate) fn open_source(spec: &SourceSpec, slot: Arc<FrameSlot>) -> Result<Box
     let started = RcBlock::new(move |err: *mut NSError| {
         let _ = start_tx.send(ns_error(err));
     });
+    // A timeout can race a late start; keep ownership of shutdown on every exit path.
+    let session = Session { stream, _output: output, _queue: queue };
     // SAFETY: valid stream; the block only signals a channel.
-    unsafe { stream.startCaptureWithCompletionHandler(Some(&started)) };
+    unsafe { session.stream.startCaptureWithCompletionHandler(Some(&started)) };
     match start_rx.recv_timeout(Duration::from_secs(10)) {
         Ok(None) => {}
         Ok(Some(e)) => return Err(e),
-        Err(_) => return Err(Error::Other(anyhow!("ScreenCaptureKit did not start"))),
+        Err(_) => return Err(Error::Other(anyhow!(t("capture.sck.timeout").into_owned()))),
     }
     if first_rx.recv_timeout(Duration::from_secs(5)).is_err() {
-        // SAFETY: stop the stream we just started.
-        unsafe { stream.stopCaptureWithCompletionHandler(None) };
         return Err(Error::Other(anyhow!(t("record.error.no_frames").into_owned())));
     }
 
-    Ok(Box::new(MacSource {
-        stream,
-        _output: output,
-        _queue: queue,
-        size: size_px,
-        origin: origin_px,
-        scale: scale as f32,
-        audio: audio_ring,
-    }))
+    Ok(session)
 }

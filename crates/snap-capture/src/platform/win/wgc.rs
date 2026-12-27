@@ -1,7 +1,11 @@
 //! Windows.Graphics.Capture: occluded windows and HDR (FP16 scRGB) monitors.
 
-use std::{slice, time::Duration};
+use std::{
+    slice,
+    time::{Duration, Instant},
+};
 
+use crossbeam_channel::Receiver;
 use parking_lot::Mutex;
 use snap_core::{Error, Rect, Result, RgbaImage, settings::HdrMode, t};
 use windows::{
@@ -19,7 +23,6 @@ use windows::{
                 D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
                 ID3D11Texture2D,
             },
-            Dwm::DwmFlush,
             Dxgi::IDXGIDevice,
             Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
         },
@@ -39,6 +42,8 @@ use crate::{
 };
 
 const FRAME_TIMEOUT: Duration = Duration::from_millis(2000);
+// Allow up to three 60 Hz compositions for child surfaces to update, even on a static desktop.
+const WINDOW_UPDATE_TIMEOUT: Duration = Duration::from_millis(50);
 
 #[derive(Clone)]
 struct D3d {
@@ -119,21 +124,52 @@ impl Target {
     }
 }
 
-/// Let DWM present after capture starts, so updates to a covered window's child surfaces can replace
-/// the initial backing image. A static window may publish only one frame. Check out the newest of
-/// both buffers without waiting for a change that might never happen.
-fn latest_frame(pool: &Direct3D11CaptureFramePool, target: &Target) -> Result<Direct3D11CaptureFrame> {
-    let first = pool.TryGetNextFrame().map_err(|e| os_err("TryGetNextFrame", e))?;
-    if matches!(target, Target::Monitor { .. }) {
-        return Ok(first);
+enum Event {
+    Ready,
+    Closed,
+}
+
+/// WGC can publish the backing image before a covered window's GPU child surfaces redraw.
+/// DwmFlush only flushes our own work. Follow the capture item's frames instead, keeping the
+/// newest composition in case the window is static and never publishes another.
+fn latest_frame(pool: &Direct3D11CaptureFramePool, target: &Target, events: &Receiver<Event>) -> Result<Direct3D11CaptureFrame> {
+    let mut deadline = Instant::now() + FRAME_TIMEOUT;
+    let mut latest = None;
+    let mut latest_time = i64::MIN;
+    while Instant::now() < deadline {
+        match events.recv_deadline(deadline) {
+            Ok(Event::Ready) => (),
+            Ok(Event::Closed) => {
+                return Err(match *target {
+                    Target::Window { id, .. } => crate::labels::missing_window(id),
+                    Target::Monitor { .. } => os_err("GraphicsCaptureItem", "Closed"),
+                });
+            }
+            Err(_) => break,
+        }
+        let frame = match pool.TryGetNextFrame() {
+            Ok(frame) => frame,
+            // A notification may outlive its frame. windows-rs maps an empty pool to Error::empty().
+            Err(e) if e.code().is_ok() => continue,
+            Err(e) => return Err(os_err("TryGetNextFrame", e)),
+        };
+        if matches!(target, Target::Monitor { .. }) {
+            return Ok(frame);
+        }
+        let time = frame.SystemRelativeTime().map_err(|e| os_err("SystemRelativeTime", e))?.Duration;
+        if time < latest_time {
+            let _ = frame.Close();
+            continue;
+        }
+        latest_time = time;
+        if let Some(old) = latest.replace(frame) {
+            // Return the previous buffer promptly so the two-buffer pool can keep delivering frames.
+            let _ = old.Close();
+        } else {
+            deadline = deadline.min(Instant::now() + WINDOW_UPDATE_TIMEOUT);
+        }
     }
-    unsafe { DwmFlush() }.map_err(|e| os_err("DwmFlush", e))?;
-    match pool.TryGetNextFrame() {
-        Ok(next) => Ok(next),
-        // windows-rs represents a successful null result (empty pool) as Error::empty().
-        Err(e) if e.code().is_ok() => Ok(first),
-        Err(e) => Err(os_err("TryGetNextFrame", e)),
-    }
+    latest.ok_or_else(|| Error::Other(anyhow::anyhow!(t("capture.error.frame_timeout").into_owned())))
 }
 
 fn grab_frame(item: &GraphicsCaptureItem, fp16: bool, target: Target) -> Result<RawFrame> {
@@ -150,10 +186,6 @@ fn grab_frame(item: &GraphicsCaptureItem, fp16: bool, target: Target) -> Result<
     let _ = session.SetIsCursorCaptureEnabled(false);
     let _ = session.SetIsBorderRequired(false);
     // The WGC callback may hold a D3D lock. Only signal the worker from it, never copy pixels or wait.
-    enum Event {
-        Ready,
-        Closed,
-    }
     let (ready, events) = crossbeam_channel::unbounded();
     let closed = ready.clone();
     let on_frame = pool
@@ -170,17 +202,7 @@ fn grab_frame(item: &GraphicsCaptureItem, fp16: bool, target: Target) -> Result<
         .map_err(|e| os_err("GraphicsCaptureItem.Closed", e))?;
     let result = (|| {
         session.StartCapture().map_err(|e| os_err("StartCapture", e))?;
-        match events.recv_timeout(FRAME_TIMEOUT) {
-            Ok(Event::Ready) => (),
-            Ok(Event::Closed) => {
-                return Err(match target {
-                    Target::Window { id, .. } => crate::labels::missing_window(id),
-                    Target::Monitor { .. } => os_err("GraphicsCaptureItem", "Closed"),
-                });
-            }
-            Err(_) => return Err(Error::Other(anyhow::anyhow!(t("capture.error.frame_timeout").into_owned()))),
-        }
-        let frame = latest_frame(&pool, &target)?;
+        let frame = latest_frame(&pool, &target, &events)?;
         let content = frame.ContentSize().map_err(|e| os_err("ContentSize", e))?;
         let area = Rect::new(0, 0, content.Width.max(0) as u32, content.Height.max(0) as u32);
         let crop = target.crop(area)?;

@@ -25,6 +25,11 @@ const MAX_UPSCALE_WIDTH: u32 = 4500;
 pub(crate) type Backend<'a> = &'a dyn Fn(&RgbaImage) -> Result<OcrResult>;
 
 pub(crate) fn run(img: &RgbaImage, backend: Backend) -> Result<OcrResult> {
+    single_pass(img, &|part| with_upscale(part, backend))
+}
+
+/// Keep the same tiling and coordinate mapping when a caller opts out of the expensive small-text retry.
+pub(crate) fn single_pass(img: &RgbaImage, backend: Backend) -> Result<OcrResult> {
     if img.width() <= TILE_TRIGGER {
         return run_bands(img, backend);
     }
@@ -87,14 +92,14 @@ fn join(before: &OcrLine, next: OcrLine) -> OcrLine {
 
 fn run_bands(img: &RgbaImage, backend: Backend) -> Result<OcrResult> {
     if img.height() <= BAND_TRIGGER {
-        return with_upscale(img, backend);
+        return backend(img);
     }
     let mut merged = OcrResult::default();
     let mut y = 0;
     while y < img.height() {
         let end = if img.height() - y <= BAND_TRIGGER { img.height() } else { cut_row(img, y + BAND_HEIGHT) };
         let band = imageops::crop_imm(img, 0, y, img.width(), end - y).to_image();
-        let part = with_upscale(&band, backend)?;
+        let part = backend(&band)?;
         merged.engine = part.engine;
         merged.language = merged.language.or(part.language);
         for mut line in part.lines {
@@ -290,7 +295,8 @@ fn patch_words(mut line: crate::OcrLine, other: &crate::OcrLine) -> crate::OcrLi
     let mut changed = false;
     for (w, o) in line.words.iter_mut().zip(&other.words) {
         if word_weight(&o.text) > word_weight(&w.text) {
-            w.text = o.text.clone();
+            // Keep the winning text, bounding box and confidence from the same observation.
+            w.clone_from(o);
             changed = true;
         }
     }

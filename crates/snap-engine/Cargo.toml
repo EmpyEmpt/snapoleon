@@ -24,6 +24,8 @@ tracing.workspace = true
 parking_lot.workspace = true
 crossbeam-channel.workspace = true
 image.workspace = true
+fast_image_resize = "6"
+png = "0.18"
 base64.workspace = true
 chrono.workspace = true
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }

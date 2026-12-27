@@ -1,21 +1,32 @@
-//! The MCP tools: schemas and implementations.
+//! Read-only observation, scoped to this MCP connection. Never send these frames to the GUI pipeline.
 
-use std::{
-    collections::VecDeque,
-    path::{Path, PathBuf},
-};
-
-use base64::Engine as _;
-use serde_json::{Map, Value, json};
-use snap_core::{Capture, CaptureKind, Error, Rect, Result, RgbaImage, settings::ImageFormat, t, tf};
-use snap_history::Query;
-
+use super::{live, privacy, render, visual, watch};
 use crate::{CaptureRequest, Engine, agent};
+use serde_json::{Map, Value, json};
+use snap_capture::WindowInfo;
+use snap_core::{Capture, CaptureId, CaptureKind, Error, Rect, Result, RgbaImage, t, tf};
+use snap_history::Query;
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
+use store::Store;
 
-/// Screenshots are shown to the model no larger than this on the long side (what vision models take at full quality).
+mod deliver;
+mod inspect;
+mod observe;
+mod ocr;
+mod schema;
+mod store;
+pub(super) use store::Frame;
+
+pub(super) use schema::{definitions, exists, validate};
+
 const MAX_IMAGE_SIDE: u32 = 1568;
-/// Captures kept in memory so later calls can refer to them by id.
-const KEPT_CAPTURES: usize = 4;
 const SNIPPET_CHARS: usize = 240;
 const MAX_RESULTS: u32 = 50;
 const DEFAULT_RESULTS: u32 = 10;
@@ -32,25 +43,14 @@ impl Output {
     }
 
     /// Text content mirroring structured data, as the protocol recommends for clients without structured support.
-    fn data(value: Value) -> Self {
-        let text = serde_json::to_string_pretty(&value).unwrap_or_default();
+    pub(super) fn data(value: Value) -> Self {
+        let text = serde_json::to_string(&value).unwrap_or_default();
         Self { content: vec![json!({ "type": "text", "text": text })], structured: Some(value) }
     }
 
-    fn image(image: &RgbaImage, mut details: Value) -> Result<Self> {
-        let (shown, scale) = shrink(image);
-        details["width"] = json!(image.width());
-        details["height"] = json!(image.height());
-        details["image_width"] = json!(shown.width());
-        details["image_height"] = json!(shown.height());
-        details["scale"] = json!(scale);
-        let mut output = Self::data(details);
-        output.content.insert(0, image_block(&shown)?);
-        Ok(output)
-    }
-
     pub(super) fn into_result(self, is_error: bool) -> Value {
-        let mut result = json!({ "content": self.content, "isError": is_error });
+        let mut result = json!({"isError":is_error});
+        result["content"] = Value::Array(self.content);
         if let Some(structured) = self.structured {
             result["structuredContent"] = structured;
         }
@@ -58,239 +58,163 @@ impl Output {
     }
 }
 
-// --- definitions ----------------------------------------------------------------------------------------------------
-
-const TOOLS: [&str; 10] = [
-    "list_monitors",
-    "list_windows",
-    "capture_screen",
-    "capture_window",
-    "capture_region",
-    "ocr_image",
-    "decode_codes",
-    "search_history",
-    "get_capture",
-    "permissions",
-];
-
-pub(super) fn exists(name: &str) -> bool {
-    TOOLS.contains(&name)
-}
-
-fn tool(name: &str, title: &str, description: &str, properties: Value, required: &[&str]) -> Value {
-    json!({
-        "name": name,
-        "title": title,
-        "description": description,
-        "inputSchema": { "type": "object", "properties": properties, "required": required, "additionalProperties": false },
-        "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
-    })
-}
-
-pub(super) fn definitions() -> Vec<Value> {
-    let source = json!({
-        "path": { "type": "string", "description": "Path of an image file on this computer." },
-        "capture_id": { "type": "string", "description": "Id returned by a capture tool in this session, or a history id." },
-    });
-    let save_to = json!({
-        "type": "string",
-        "description": "Also write the full-resolution image to this new file (an absolute path is safest; PNG, JPEG or WebP by its extension, PNG otherwise; an existing file is not replaced). The path written is returned as file.",
-    });
-    let with_save_to = |properties: Value| {
-        let mut p = properties.as_object().cloned().unwrap_or_default();
-        p.insert("save_to".into(), save_to.clone());
-        Value::Object(p)
-    };
-    vec![
-        tool(
-            "list_monitors",
-            "List monitors",
-            "List the connected displays with their index, size and position in physical pixels.",
-            json!({}),
-            &[],
-        ),
-        tool("list_windows", "List windows", &t("mcp.windows.list"), json!({}), &[]),
-        tool(
-            "capture_screen",
-            "Capture screen",
-            "Take a screenshot of one monitor. Returns the image (downscaled to at most 1568 px on the long side) and a capture_id.",
-            with_save_to(
-                json!({ "monitor": { "type": "integer", "minimum": 0, "description": "Monitor index from list_monitors. Defaults to the primary monitor." } }),
-            ),
-            &[],
-        ),
-        tool(
-            "capture_window",
-            "Capture window",
-            &t("mcp.windows.capture"),
-            with_save_to(json!({
-                "title": { "type": "string", "description": "Part of the window title or app name." },
-                "id": { "type": "integer", "minimum": 0, "description": "Window id from list_windows." },
-            })),
-            &[],
-        ),
-        tool(
-            "capture_region",
-            "Capture region",
-            "Take a screenshot of a rectangle of the desktop, in physical pixels with the origin at the top-left of the primary monitor.",
-            with_save_to(json!({
-                "x": { "type": "integer", "description": "Left edge." },
-                "y": { "type": "integer", "description": "Top edge." },
-                "w": { "type": "integer", "minimum": 1, "description": "Width." },
-                "h": { "type": "integer", "minimum": 1, "description": "Height." },
-            })),
-            &["x", "y", "w", "h"],
-        ),
-        tool(
-            "ocr_image",
-            "Read text from an image",
-            "Recognise the text in an image file or a previous capture.",
-            {
-                let mut p = source.as_object().cloned().unwrap_or_default();
-                p.insert(
-                    "format".into(),
-                    json!({
-                        "type": "string",
-                        "enum": ["text", "markdown_table", "tsv", "lines"],
-                        "description": "text (default), a table as markdown_table or tsv, or lines with bounding boxes in image pixels.",
-                    }),
-                );
-                Value::Object(p)
-            },
-            &[],
-        ),
-        tool(
-            "decode_codes",
-            "Decode QR codes and barcodes",
-            "Find and decode QR codes and barcodes in an image file or a previous capture.",
-            source,
-            &[],
-        ),
-        tool(
-            "search_history",
-            "Search capture history",
-            "Search the user's earlier screenshots by the text on them, the app, the window title, the URL or tags. An empty query lists the latest.",
-            json!({
-                "query": { "type": "string", "description": "Words to look for; each matches as a prefix." },
-                "limit": { "type": "integer", "minimum": 1, "maximum": MAX_RESULTS, "description": "Most results to return (default 10)." },
-            }),
-            &[],
-        ),
-        tool(
-            "get_capture",
-            "Get a capture",
-            "Return a capture from this session or from the history, as an image with its details.",
-            with_save_to(json!({ "id": { "type": "string", "description": "A capture_id or a history id." } })),
-            &["id"],
-        ),
-        tool(
-            "permissions",
-            "Check permissions",
-            "Report the privacy permissions (Screen Recording, Accessibility, Input Monitoring, Microphone) of this server and of the running Snapoleon app. Call it when a capture fails for lack of permission.",
-            json!({}),
-            &[],
-        ),
-    ]
-}
-
-// --- implementation -------------------------------------------------------------------------------------------------
-
 pub(super) struct Tools {
     engine: Engine,
-    /// Most recent first.
-    captures: VecDeque<Capture>,
+    store: Store,
+    streams: live::Streams,
+    // Advisory flag for list_windows only. Never used to authorize a capture.
+    permission_hint: parking_lot::Mutex<Option<(Instant, bool)>>,
 }
 
+fn ms(start: Instant) -> f64 {
+    (start.elapsed().as_secs_f64() * 1_000_000.).round() / 1000.
+}
+fn invalid(name: &str) -> Error {
+    Error::invalid(tf("observe.invalid", &[("name", name)]))
+}
+fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args[key].as_str().filter(|v| !v.trim().is_empty()).ok_or_else(|| invalid(key))
+}
+fn number(args: &Value, key: &str, min: u64, max: u64, default: u64) -> Result<u64> {
+    match args.get(key) {
+        None => Ok(default),
+        Some(v) => v.as_u64().filter(|n| (min..=max).contains(n)).ok_or_else(|| invalid(key)),
+    }
+}
+fn flag(args: &Value, key: &str, default: bool) -> Result<bool> {
+    args.get(key).map_or(Ok(default), |v| v.as_bool().ok_or_else(|| invalid(key)))
+}
+fn pin_seconds(args: &Value) -> Result<Option<u64>> {
+    args.get("pin_seconds").map(|_| number(args, "pin_seconds", 1, 3600, 600)).transpose()
+}
+fn target(args: &Value) -> Result<CaptureRequest> {
+    match (args.get("id"), args.get("window"), args.get("title")) {
+        (Some(id), None, None) | (None, Some(id), None) => {
+            Ok(CaptureRequest::Window(Some(id.as_u64().filter(|v| *v > 0).ok_or_else(|| invalid("id"))?)))
+        }
+        (None, None, Some(_)) => Ok(CaptureRequest::WindowTitled(required(args, "title")?.to_owned())),
+        _ => Err(Error::invalid(t("mcp.error.window_needs_target"))),
+    }
+}
+fn resolve(args: &Value) -> Result<WindowInfo> {
+    match target(args)? {
+        CaptureRequest::Window(Some(id)) => snap_capture::window_by_id(id),
+        CaptureRequest::WindowTitled(title) => agent::resolve_window(&title),
+        _ => Err(invalid("id")),
+    }
+}
+fn baseline(args: &Value) -> Result<Option<&str>> {
+    match (args.get("since_id"), args.get("since")) {
+        (Some(_), None) => required(args, "since_id").map(Some),
+        (None, Some(_)) => required(args, "since").map(Some),
+        (None, None) => Ok(None),
+        _ => Err(invalid("since_id")),
+    }
+}
 impl Tools {
     pub(super) fn new(engine: Engine) -> Self {
-        Self { engine, captures: VecDeque::new() }
+        Self { engine, store: Store::default(), streams: live::Streams::default(), permission_hint: Default::default() }
     }
-
-    pub(super) fn call(&mut self, name: &str, args: &Value) -> Result<Output> {
+    pub(super) fn call(&self, name: &str, args: &Value, cancelled: &AtomicBool) -> Result<Output> {
+        if !args.is_object() {
+            return Err(invalid("arguments"));
+        }
+        let start = Instant::now();
         match name {
             "list_monitors" => list_monitors(),
-            "list_windows" => list_windows(),
+            "list_windows" => self.list_windows(args),
             "permissions" => Ok(permissions()),
             "capture_screen" => {
-                let monitor = match args.get("monitor").and_then(Value::as_u64) {
-                    Some(m) => m as usize,
+                let monitor = match args.get("monitor") {
+                    Some(m) => m.as_u64().ok_or_else(|| invalid("monitor"))? as usize,
                     None => snap_capture::monitors()?.iter().find(|m| m.is_primary).map_or(0, |m| m.index),
                 };
-                self.capture(&CaptureRequest::Monitor(monitor), args)
+                self.capture(CaptureRequest::Monitor(monitor), args)
             }
-            "capture_window" => {
-                let request = match (args.get("id"), args.get("title")) {
-                    (Some(id), _) => {
-                        CaptureRequest::Window(Some(id.as_u64().ok_or_else(|| Error::invalid(t("mcp.error.window_needs_target")))?))
-                    }
-                    (None, Some(Value::String(title))) if !title.trim().is_empty() => CaptureRequest::WindowTitled(title.clone()),
-                    _ => return Err(Error::invalid(t("mcp.error.window_needs_target"))),
-                };
-                self.capture(&request, args)
-            }
+            "capture_window" => self.capture(target(args)?, args),
             "capture_region" => {
-                let get = |key: &str| {
-                    args.get(key).and_then(Value::as_i64).ok_or_else(|| Error::invalid(tf("mcp.error.missing_argument", &[("name", key)])))
-                };
-                let (x, y, w, h) = (get("x")?, get("y")?, get("w")?, get("h")?);
-                let rect = Rect::parse(&format!("{x},{y},{w},{h}")).ok_or_else(|| Error::invalid(t("mcp.error.empty_region")))?;
-                self.capture(&CaptureRequest::Rect(rect), args)
+                let v = |k: &str| args[k].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| invalid(k));
+                let (x, y, w, h) = (v("x")?, v("y")?, v("w")?, v("h")?);
+                if w <= 0 || h <= 0 || x.checked_add(w).is_none() || y.checked_add(h).is_none() {
+                    return Err(invalid("region"));
+                }
+                self.capture(CaptureRequest::Rect(Rect::new(x, y, w as u32, h as u32)), args)
+            }
+            "capture_windows" => self.batch(args),
+            "watch_window" => self.watch_window(args, cancelled),
+            "stop_watch" => {
+                let id = args["id"].as_u64().ok_or_else(|| invalid("id"))?;
+                Ok(Output::data(json!({"id":id,"stopped":self.streams.stop(id)})))
+            }
+            "inspect_window" => self.inspect_window(args),
+            "pin_capture" => {
+                let ttl = flag(args, "pin", true)?.then(|| number(args, "ttl_seconds", 1, 3600, 600)).transpose()?;
+                Ok(Output::data(self.store.pin(required(args, "id")?, ttl)?))
+            }
+            "diff_captures" => {
+                let before = self.lookup(required(args, "before_id")?)?;
+                let after = self.lookup(required(args, "after_id")?)?;
+                self.deliver(&after, args, Some(&before), "changes", &[], json!({"lookup_ms":ms(start)}))
             }
             "ocr_image" => self.ocr_image(args),
             "decode_codes" => self.decode_codes(args),
             "search_history" => self.search_history(args),
-            "get_capture" => self.get_capture(args),
+            "get_capture" => {
+                let frame = self.masked_source(self.lookup(required(args, "id")?)?, args)?;
+                self.deliver(&frame, args, None, "image", &[], json!({"lookup_ms":ms(start)}))
+            }
             other => Err(Error::NotFound(other.to_string())),
         }
     }
 
-    fn capture(&mut self, request: &CaptureRequest, args: &Value) -> Result<Output> {
-        let cap = agent::capture(&self.engine, request)?;
-        let file = self.save_to(args, &cap.image, Some(cap.scale_factor))?;
-        let mut details = capture_details(&cap);
-        details["file"] = json!(file);
-        let output = Output::image(&cap.image, details)?;
-        self.captures.push_front(cap);
-        self.captures.truncate(KEPT_CAPTURES);
-        Ok(output)
-    }
-
-    /// Write the full-resolution image where the call's `save_to` says, at `scale` pixels per point when known; the
-    /// absolute path written.
-    fn save_to(&self, args: &Value, image: &RgbaImage, scale: Option<f32>) -> Result<Option<PathBuf>> {
-        let Some(path) = args.get("save_to").and_then(Value::as_str).filter(|p| !p.trim().is_empty()) else {
-            return Ok(None);
+    fn source(&self, args: &Value) -> Result<Arc<Frame>> {
+        let frame = match (args.get("path"), args.get("capture_id")) {
+            (Some(_), None) => {
+                let img = snap_image::encode::load(Path::new(required(args, "path")?))?;
+                Arc::new(Frame::new(CaptureId::new().0, Arc::new(img), None, None, 1., json!({})))
+            }
+            (None, Some(_)) => self.lookup(required(args, "capture_id")?)?,
+            _ => return Err(Error::invalid(t("mcp.error.needs_source"))),
         };
-        let path = PathBuf::from(path);
-        // The tools only look: an existing file is never replaced.
-        if path.exists() {
-            return Err(Error::invalid(tf("mcp.error.file_exists", &[("path", &path.display().to_string())])));
-        }
-        let format = snap_image::encode::format_from_path(&path).unwrap_or(ImageFormat::Png);
-        let capture = self.engine.settings().capture;
-        let quality = if format == ImageFormat::Webp { capture.webp_quality } else { capture.jpeg_quality };
-        snap_image::encode::save(image, &path, format, quality, capture.optimize_png, scale)?;
-        Ok(Some(std::path::absolute(&path).unwrap_or(path)))
+        self.masked_source(frame, args)
     }
 
-    /// The image named by `path` or `capture_id`.
-    fn source_image(&self, args: &Value) -> Result<RgbaImage> {
-        if let Some(path) = args.get("path").and_then(Value::as_str) {
-            return snap_image::encode::load(Path::new(path));
+    // A masked view never fills or reads the unmasked frame's OCR or preview cache.
+    fn masked_source(&self, frame: Arc<Frame>, args: &Value) -> Result<Arc<Frame>> {
+        let mut policy = privacy::Privacy::parse(&self.engine, args)?;
+        if !policy.enabled() {
+            return Ok(frame);
         }
-        let id = args.get("capture_id").and_then(Value::as_str).ok_or_else(|| Error::invalid(t("mcp.error.needs_source")))?;
-        self.find_image(id)
+        let mut img = (*frame.image).clone();
+        let report = policy.apply(&self.engine, &mut img)?;
+        let mut window = frame.window.clone();
+        if let Some(w) = &mut window {
+            w.title.clear();
+        }
+        let mut details = json!({"privacy":report,"masked_view":true});
+        for key in ["taken_at_ms", "stream", "source", "kind", "screen_rect", "window_region", "thumbnail"] {
+            if let Some(value) = frame.details.get(key) {
+                details[key] = value.clone();
+            }
+        }
+        Ok(Arc::new(Frame::new(CaptureId::new().0, Arc::new(img), frame.screen_rect, window, frame.scale, details)))
     }
 
-    /// A capture of this session, else a history entry's file.
-    fn find_image(&self, id: &str) -> Result<RgbaImage> {
-        if let Some(cap) = self.captures.iter().find(|c| c.id.0 == id) {
-            return Ok(cap.image.clone());
+    fn lookup(&self, id: &str) -> Result<Arc<Frame>> {
+        if let Some(frame) = self.store.get(id) {
+            return Ok(frame);
         }
         let entry = self.history_entry(id)?;
-        let file =
-            entry.file.filter(|f| f.exists()).or(entry.thumb).ok_or_else(|| Error::NotFound(tf("mcp.error.no_file", &[("id", id)])))?;
-        snap_image::encode::load(&file)
+        let mut details = entry_json(&entry);
+        let file = match entry.file.filter(|f| f.exists()) {
+            Some(file) => file,
+            None => {
+                details["thumbnail"] = json!(true);
+                entry.thumb.ok_or_else(|| Error::NotFound(tf("mcp.error.no_file", &[("id", id)])))?
+            }
+        };
+        let (image, density) = snap_image::encode::load_with_scale(&file)?;
+        Ok(Arc::new(Frame::new(id.to_owned(), Arc::new(image), None, None, density.unwrap_or(1.), details)))
     }
 
     fn history_entry(&self, id: &str) -> Result<snap_history::Entry> {
@@ -298,26 +222,8 @@ impl Tools {
         history.get(&snap_core::CaptureId(id.to_string()))?.ok_or_else(|| Error::NotFound(tf("mcp.error.unknown_capture", &[("id", id)])))
     }
 
-    fn ocr_image(&self, args: &Value) -> Result<Output> {
-        let result = self.engine.ocr(&self.source_image(args)?)?;
-        let text = match args.get("format").and_then(Value::as_str).unwrap_or("text") {
-            "markdown_table" => result.to_markdown_table().ok_or_else(|| Error::NotFound(t("mcp.error.no_table").into_owned()))?,
-            "tsv" => result.to_tsv().ok_or_else(|| Error::NotFound(t("mcp.error.no_table").into_owned()))?,
-            "lines" => {
-                let lines: Vec<Value> = result
-                    .lines
-                    .iter()
-                    .map(|l| json!({ "text": l.text, "x": l.rect.x, "y": l.rect.y, "w": l.rect.w, "h": l.rect.h }))
-                    .collect();
-                return Ok(Output::data(json!({ "engine": result.engine, "lines": lines })));
-            }
-            _ => result.text(),
-        };
-        Ok(Output::text(if text.trim().is_empty() { t("mcp.ocr.no_text").into_owned() } else { text }))
-    }
-
     fn decode_codes(&self, args: &Value) -> Result<Output> {
-        let codes = self.engine.decode_codes(&self.source_image(args)?);
+        let codes = self.engine.decode_codes(&self.source(args)?.image);
         let list: Vec<Value> = codes
             .iter()
             .map(|c| json!({ "format": c.format, "text": c.text, "rect": c.rect.map(|r| json!({ "x": r.x, "y": r.y, "w": r.w, "h": r.h })) }))
@@ -332,44 +238,56 @@ impl Tools {
         let results: Vec<Value> = history.search(&Query { text, limit, ..Query::default() })?.iter().map(entry_json).collect();
         Ok(Output::data(json!({ "results": results })))
     }
-
-    fn get_capture(&self, args: &Value) -> Result<Output> {
-        let id =
-            args.get("id").and_then(Value::as_str).ok_or_else(|| Error::invalid(tf("mcp.error.missing_argument", &[("name", "id")])))?;
-        let session = self.captures.iter().find(|c| c.id.0 == id);
-        let stored;
-        let (image, density, mut details) = match session {
-            Some(cap) => (&cap.image, Some(cap.scale_factor), capture_details(cap)),
-            None => {
-                stored = self.find_image(id)?;
-                (&stored, None, entry_json(&self.history_entry(id)?))
-            }
-        };
-        if let Some(file) = self.save_to(args, image, density)? {
-            details["file"] = json!(file);
-        }
-        Output::image(image, details)
-    }
 }
 
 fn list_monitors() -> Result<Output> {
     Ok(Output::data(json!({ "monitors": agent::monitors_json()? })))
 }
 
-fn list_windows() -> Result<Output> {
-    let windows = agent::windows_json()?;
-    let readable = agent::can_read_screen();
-    let value = json!({ "windows": windows, "screen_recording": readable });
-    #[cfg(target_os = "macos")]
-    let value = {
-        let mut value = value;
-        if !readable {
-            let host = agent::host_app().unwrap_or_else(|| t("engine.agent.unknown_host").into_owned());
-            value["hint"] = json!(tf("mcp.windows.no_titles", &[("host", &host)]));
+impl Tools {
+    fn list_windows(&self, args: &Value) -> Result<Output> {
+        let start = Instant::now();
+        let mut windows = agent::listed_windows()?;
+        let elapsed = ms(start);
+        if args.get("pid").is_some() {
+            let pid = number(args, "pid", 1, u32::MAX.into(), 0)?;
+            windows.retain(|w| u64::from(w.pid) == pid);
         }
-        value
-    };
-    Ok(Output::data(value))
+        if args.get("query").is_some() {
+            let query = required(args, "query")?.to_lowercase();
+            windows.retain(|w| [&w.title, &w.app_name].iter().any(|s| s.to_lowercase().contains(&query)));
+        }
+        // A macOS preflight can take longer than the entire window enumeration. Keep the
+        // advisory status for one second, while always asking the OS for fresh rows and titles.
+        let mut hint = self.permission_hint.lock();
+        let readable = match *hint {
+            Some((time, allowed)) if time.elapsed() < std::time::Duration::from_secs(1) => allowed,
+            _ => {
+                let allowed = agent::can_read_screen();
+                *hint = Some((Instant::now(), allowed));
+                allowed
+            }
+        };
+        drop(hint);
+        let mut value = json!({ "screen_recording": readable });
+        if flag(args, "grouped", false)? {
+            value["groups"] = json!(snap_core::capture::window_groups(&windows));
+        }
+        value["windows"] = Value::Array(windows.iter().map(agent::window_json).collect());
+        if flag(args, "profile", false)? {
+            value["profile"] = json!({"enumerate_ms":elapsed, "total_ms":ms(start)});
+        }
+        #[cfg(target_os = "macos")]
+        let value = {
+            let mut value = value;
+            if !readable {
+                let host = agent::host_app().unwrap_or_else(|| t("engine.agent.unknown_host").into_owned());
+                value["hint"] = json!(tf("mcp.windows.no_titles", &[("host", &host)]));
+            }
+            value
+        };
+        Ok(Output::data(value))
+    }
 }
 
 /// This server's permissions and the running app's: on macOS the first are those of the app that started the server,
@@ -410,22 +328,6 @@ fn capture_details(cap: &Capture) -> Value {
 
 fn kind_name(kind: CaptureKind) -> Value {
     serde_json::to_value(kind).unwrap_or(Value::Null)
-}
-
-/// The image as the model will see it, and the factor from capture pixels to shown pixels.
-fn shrink(img: &RgbaImage) -> (RgbaImage, f32) {
-    let longest = img.width().max(img.height());
-    if longest <= MAX_IMAGE_SIDE {
-        return (img.clone(), 1.0);
-    }
-    let shown = snap_image::resize::fit(img, Some(MAX_IMAGE_SIDE), Some(MAX_IMAGE_SIDE), true);
-    let scale = shown.width() as f32 / img.width() as f32;
-    (shown, scale)
-}
-
-fn image_block(img: &RgbaImage) -> Result<Value> {
-    let png = snap_image::encode::encode(img, snap_core::settings::ImageFormat::Png, 100, false, None)?;
-    Ok(json!({ "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png" }))
 }
 
 fn entry_json(e: &snap_history::Entry) -> Value {

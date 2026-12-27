@@ -1,0 +1,4 @@
+[mcp.store]
+ttl = "Pin duration must be between 1 and 3600 seconds."
+full = "The session cannot retain all these captures. Unpin earlier captures or request fewer or smaller images."
+duplicate = "The session already contains this capture ID."
