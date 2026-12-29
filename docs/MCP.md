@@ -290,7 +290,7 @@ current layout and filters. Check `inspection.truncated`. Custom controls may ha
 ## Read text with Sokol
 
 On Windows or macOS, use `"engine":"sokol"` to require [Sokol OCR](SOKOL.md).
-Windows builds from 0.6.0 support 16 embedded languages on CPU. The Mac app adds
+Windows builds from 0.6.1 support 16 embedded languages on CPU. The Mac app adds
 eight languages with Core ML.
 
 Use `"engine":"native"` for Windows.Media.Ocr or Apple Vision. With `"engine":"auto"`,

@@ -94,7 +94,7 @@ targeted commands work without this flag. See `snapoleon record --help` for opti
 
 ## Choosing an OCR engine
 
-The Windows app (0.6.0 or later) and Mac app include [Sokol OCR](SOKOL.md).
+The Windows app (0.6.1 or later) and Mac app include [Sokol OCR](SOKOL.md).
 Check `ocr.sokol_compiled` and
 `ocr.sokol_languages` in `snapoleon doctor --json` for the installed build and its configured
 languages. This check skips model loading. Read `engine` in the OCR result to verify a particular call.

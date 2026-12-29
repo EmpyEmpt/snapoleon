@@ -27,9 +27,9 @@ Close Snapoleon and stop any MCP server using this installation before updating.
 and fails if the executable is locked. To install silently from PowerShell, wait for the installer to finish.
 
 ```powershell
-Start-Process .\Snapoleon-0.6.0-windows-x64-setup.exe -ArgumentList /S -Wait -PassThru
+Start-Process .\Snapoleon-0.6.1-windows-x64-setup.exe -ArgumentList /S -Wait -PassThru
 # Or, from an elevated shell
-msiexec /i Snapoleon-0.6.0-windows-x64.msi /qn
+msiexec /i Snapoleon-0.6.1-windows-x64.msi /qn
 ```
 
 Restart open terminals and agent hosts. If the command is missing, use the installed
@@ -193,7 +193,7 @@ access during the build.
 ## Building installers yourself
 
 Windows packaging also needs Python 3 and the Rust license files (`rustup component add rust-docs`).
-The packager collects the Sokol notices automatically. On Windows ARM64 select only `--formats nsis`
+The packager verifies the version and architecture of both executables before collecting Sokol notices. On Windows ARM64 select only `--formats nsis`
 and pass `-Arch arm64` to the portable ZIP command.
 
 ```sh
@@ -202,7 +202,7 @@ cargo build --release --locked -p snapoleon
 cargo packager --config packaging/windows/Packager.toml --release --formats nsis,wix   # Windows
 cargo packager --config packaging/Packager.toml --release --formats deb  # Linux
 bash packaging/linux/make-appimage.sh   # Linux AppImage
-pwsh packaging/windows/make-portable.ps1 -Exe target/release/snapoleon.exe -Version 0.6.0   # portable zip
+pwsh packaging/windows/make-portable.ps1 -Exe target/release/snapoleon.exe -Version 0.6.1   # portable zip
 ```
 
 On a Mac, run [`packaging/macos/bundle.sh`](MACOS.md) for a signed local app. Use the

@@ -27,8 +27,7 @@ try {
   New-Item -ItemType File (Join-Path $dir "portable") | Out-Null
   Copy-Item (Join-Path $PSScriptRoot "..\..\LICENSE-MIT") $dir
   Copy-Item (Join-Path $PSScriptRoot "..\..\LICENSE-APACHE") $dir
-  python -I -S -X utf8 (Join-Path $PSScriptRoot "stage-notices.py") $dir $Arch
-  if ($LASTEXITCODE -ne 0) { throw "Failed to package Sokol notices" }
+  & (Join-Path $PSScriptRoot "stage-package.ps1") -Directory $dir -Version $Version -Arch $Arch
   $readme = @(
     "Snapoleon portable",
     "Open snapoleon-gui.exe for the desktop app. Use snapoleon.exe in a terminal. Settings, history and captures are stored in the 'data' folder next to it.",

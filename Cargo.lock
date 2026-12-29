@@ -6275,7 +6275,7 @@ dependencies = [
 
 [[package]]
 name = "snap-ai"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -6288,7 +6288,7 @@ dependencies = [
 
 [[package]]
 name = "snap-annotate"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "ab_glyph",
  "image",
@@ -6302,7 +6302,7 @@ dependencies = [
 
 [[package]]
 name = "snap-capture"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -6331,7 +6331,7 @@ dependencies = [
 
 [[package]]
 name = "snap-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6348,7 +6348,7 @@ dependencies = [
 
 [[package]]
 name = "snap-engine"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -6388,7 +6388,7 @@ dependencies = [
 
 [[package]]
 name = "snap-history"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "image",
@@ -6402,7 +6402,7 @@ dependencies = [
 
 [[package]]
 name = "snap-image"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "ab_glyph",
  "fast_image_resize",
@@ -6419,7 +6419,7 @@ dependencies = [
 
 [[package]]
 name = "snap-ocr"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -6447,7 +6447,7 @@ dependencies = [
 
 [[package]]
 name = "snap-platform"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -6487,7 +6487,7 @@ dependencies = [
 
 [[package]]
 name = "snap-record"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -6522,7 +6522,7 @@ dependencies = [
 
 [[package]]
 name = "snap-redact"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "regex",
  "snap-core",
@@ -6530,7 +6530,7 @@ dependencies = [
 
 [[package]]
 name = "snap-shell"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -6555,7 +6555,7 @@ dependencies = [
 
 [[package]]
 name = "snap-ui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "eframe",
  "egui",
@@ -6566,7 +6566,7 @@ dependencies = [
 
 [[package]]
 name = "snap-upload"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6592,7 +6592,7 @@ dependencies = [
 
 [[package]]
 name = "snapoleon"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6631,7 +6631,7 @@ dependencies = [
 
 [[package]]
 name = "snapoleon-server"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -6672,13 +6672,13 @@ dependencies = [
 
 [[package]]
 name = "sokol-gdi"
-version = "0.1.1"
-source = "git+https://github.com/EmpyEmpt/sokol-ocr.git?rev=86ea4f743a6d36a94c3e11a00c846a09a1d3678c#86ea4f743a6d36a94c3e11a00c846a09a1d3678c"
+version = "0.1.2"
+source = "git+https://github.com/EmpyEmpt/sokol-ocr.git?rev=7ef19d184b9e6aff404646ade7fced276033b02a#7ef19d184b9e6aff404646ade7fced276033b02a"
 
 [[package]]
 name = "sokol-ocr"
-version = "0.1.1"
-source = "git+https://github.com/EmpyEmpt/sokol-ocr.git?rev=86ea4f743a6d36a94c3e11a00c846a09a1d3678c#86ea4f743a6d36a94c3e11a00c846a09a1d3678c"
+version = "0.1.2"
+source = "git+https://github.com/EmpyEmpt/sokol-ocr.git?rev=7ef19d184b9e6aff404646ade7fced276033b02a#7ef19d184b9e6aff404646ade7fced276033b02a"
 dependencies = [
  "cc",
  "crc32fast",

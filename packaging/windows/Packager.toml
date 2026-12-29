@@ -2,7 +2,7 @@
 name = "snapoleon"
 product-name = "Snapoleon"
 identifier = "app.snapoleon"
-version = "0.6.0"
+version = "0.6.1"
 description = "Screen capture, local OCR and recording for people and agents"
 homepage = "https://github.com/EmpyEmpt/snapoleon"
 authors = ["The Snapoleon contributors"]
@@ -12,7 +12,7 @@ out-dir = "../../target/packager"
 binaries-dir = "../../target/release"
 binaries = [{ path = "snapoleon-gui", main = true }, { path = "snapoleon" }]
 # Run after the release build with Python 3 and the rust-docs component installed.
-before-packaging-command = "python -I -S -X utf8 stage-notices.py ../../target/release"
+before-packaging-command = "powershell -NoProfile -ExecutionPolicy Bypass -File stage-package.ps1 -Directory ../../target/release"
 resources = ["../../target/release/Sokol-Notices.zip"]
 icons = ["snapoleon.ico"]
 formats = ["nsis", "wix"]

@@ -27,7 +27,7 @@ rten = { version = "0.26", optional = true }
 ureq = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
-sokol-gdi = { git = "https://github.com/EmpyEmpt/sokol-ocr.git", rev = "86ea4f743a6d36a94c3e11a00c846a09a1d3678c" }
+sokol-gdi = { git = "https://github.com/EmpyEmpt/sokol-ocr.git", rev = "7ef19d184b9e6aff404646ade7fced276033b02a" }
 windows = { version = "0.62", features = [
     "Foundation",
     "Foundation_Collections",
@@ -40,7 +40,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-sokol-ocr = { git = "https://github.com/EmpyEmpt/sokol-ocr.git", rev = "86ea4f743a6d36a94c3e11a00c846a09a1d3678c", optional = true, default-features = false }
+sokol-ocr = { git = "https://github.com/EmpyEmpt/sokol-ocr.git", rev = "7ef19d184b9e6aff404646ade7fced276033b02a", optional = true, default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
