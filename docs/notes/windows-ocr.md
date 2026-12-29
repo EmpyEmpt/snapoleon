@@ -18,10 +18,11 @@ One Windows x64 machine with English and Russian OCR packs, using the same four 
 | Dark terminal, Consolas 18 px | 2/8 | 4/8 | 8/8 | 8/8 |
 | 16 labels, Segoe UI 14 px, GDI+ DrawString | 8/16 | 9/16 | 16/16 | 16/16 |
 | Same labels, WinForms TextRenderer | 0/16 | 9/16 | 6/16 | 15/16 |
+| **Total** | **13/51** | **31/51** | **41/51** | **50/51** |
 
 Before refers to the first Windows integration build. Each row counts expected nonempty strings recovered as single lines with exact case, punctuation, accents and internal spaces. Leading indentation, line order, extra detections and box positions are outside this count. The two label rows use the same text. These images guided development and cannot measure generalization.
 
-The remaining Sokol miss was a digit substitution in a Polish label. Native OCR still lost characters in a mixed-script file path. On a five-second video switching from the terminal to the export panel, search found and highlighted “Cancel” at 2 seconds on Windows and macOS.
+The portable x64 build read “Otwórz” as “Otw6rz” with Sokol. Native OCR recovered both full PowerShell commands but still lost characters in a mixed-script file path. On a five-second video switching from the terminal to the export panel, search found and highlighted “Cancel” at 2 seconds on Windows and macOS.
 
 ## Evidence needed to change the default
 
