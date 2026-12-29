@@ -133,7 +133,9 @@ impl Tools {
         let region = render::region(args)?;
         let pin = pin_seconds(args)?;
         let before = baseline(args)?.map(|id| self.lookup(id)).transpose()?;
-        let live = flag(args, "live", false)?;
+        // Clients may share a request across hosts. Keep the same exact window
+        // and take a fresh snapshot where no streaming backend exists.
+        let live = flag(args, "live", false)? && live::SUPPORTED;
         let mut profile = json!({});
         let start = Instant::now();
         let mut frame = if live {
@@ -257,7 +259,7 @@ impl Tools {
         };
         let pin = pin_seconds(args)?;
         let start = Instant::now();
-        let may_stream = cfg!(target_os = "macos") && agent::can_read_screen();
+        let may_stream = live::SUPPORTED && agent::can_read_screen();
         // A host without Screen Recording cannot match titles. Let the permitted app resolve it once.
         let mut relayed = if cfg!(target_os = "macos") && !may_stream && args.get("title").is_some() {
             Some(agent::observe(&self.engine, &target(args)?)?)
@@ -273,7 +275,7 @@ impl Tools {
         let mut previous: Option<Arc<Frame>> = None;
         let mut cursor = None;
         let mut first = None;
-        let mut live = flag(args, "live", true)? && may_stream;
+        let mut live = flag(args, "live", live::SUPPORTED)? && may_stream;
         let mut grab_ms = 0.;
         let mut process_ms = 0.;
         let mut ocr_ms = 0.;

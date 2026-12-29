@@ -30,7 +30,7 @@ capture_screen = "Capture one monitor. Reuse the returned capture_id for crops, 
 capture_window = "Capture one window by id or title. Use region for a crop or since_id to see changes. Use capture_region to include separate menus or dialogs visible on the desktop. On Windows, window.scale_factor maps logical units to physical pixels. The top-level scale describes the preview."
 capture_region = "Capture the visible desktop, including overlapping windows. Use physical pixels from the primary monitor’s top left. x and y can be negative on other displays."
 capture_windows = "Capture up to six windows by ID in one request. Use list_windows to choose distinct IDs."
-stop_watch = "Close the idle live stream for a window by its numeric window ID."
+stop_watch = "Close an idle macOS stream by window ID. Windows and Linux use snapshots and have no stream to close."
 inspect_window = "Read accessible controls, labels, states and bounds on macOS or Windows by window id or title. Use annotate for a numbered preview."
 get_capture = "Read an earlier capture or crop it at source resolution without taking another screenshot. History may only have a thumbnail. Use exactly one of capture_id and id."
 pin_capture = "Keep a full-resolution capture in this session’s memory for a limited time, or release its pin. Use exactly one of capture_id and id."
@@ -72,7 +72,7 @@ window_output = "image returns a preview by default. changes requires since_id a
 watch_output = "Return metadata only, a preview, OCR text or changed areas."
 diff_output = "changes includes image crops. metadata returns measurements only."
 return = "Alias for output."
-live = "Reuse a live window stream when available on macOS."
+live = "This host takes a fresh window snapshot for each sample, even with live=true. Check source for snapshot."
 since_id = "Earlier capture_id to compare against. Defaults to changes unless save_to is set."
 since = "Alias for since_id."
 role = "Part of a control role, such as button. Case-insensitive."
@@ -89,6 +89,7 @@ literal = "For code or identifiers, use Sokol’s greedy CTC output without scri
 history_query = "Each search term matches the beginning of a word."
 
 [macos.agent_tools.arg]
+live = "Use a ScreenCaptureKit window stream on macOS 14 or later. Set false for individual screenshots."
 prepare_ocr = "Start preparing sokol, native (Vision) or auto in the background without capturing anything or changing preferences."
 ocr_engine = "For OCR only. Omit for saved settings. When look or find replays an observation, it keeps that observation’s engine. native uses system OCR, sokol runs local multilingual recognition, auto checks saved languages and marks provisional results while Vision prepares."
 fast = "Use Apple Vision’s faster model with fewer supported languages."

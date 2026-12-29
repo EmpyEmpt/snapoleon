@@ -9,7 +9,7 @@
 name = "snapoleon"
 product-name = "Snapoleon"
 identifier = "app.snapoleon"
-version = "0.6.2" # the release workflow writes the Cargo.toml version here, after checking it matches the tag
+version = "0.6.3" # the release workflow writes the Cargo.toml version here, after checking it matches the tag
 description = "Screen capture, local OCR and recording for people and agents"
 long-description = """
 Capture a window, search its text and watch for changes from an MCP client or the command line.

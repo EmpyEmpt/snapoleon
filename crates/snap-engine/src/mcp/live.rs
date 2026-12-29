@@ -17,6 +17,8 @@ use snap_core::{Capture, CaptureContext, CaptureId, CaptureKind, Error, Rect, Re
 use snap_ocr::OcrSession;
 use snap_record::WindowStream;
 
+/// Only ScreenCaptureKit implements the reusable window stream.
+pub(super) const SUPPORTED: bool = cfg!(target_os = "macos");
 pub(super) const IDLE_MS: u64 = 10_000;
 const IDLE: Duration = Duration::from_millis(IDLE_MS);
 const MAX_STREAMS: usize = 4;

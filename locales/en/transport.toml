@@ -3,7 +3,7 @@ instructions = """
 Use list_monitors and list_windows to find targets. Use capture_screen, capture_region or capture_window by id for a screenshot, or capture_windows with ids for several windows. \
 Desktop coordinates are physical pixels relative to the primary monitor's top left. On Mac use coordinates.macos_points when available. Check coordinates.displays if a crop crosses displays. \
 Use inspect_window for accessible controls and watch_window with a condition and timeout_ms to wait for a change without polling. \
-Use output="metadata" to skip the image, output="text" for OCR, or output="changes" with since_id for changes. Set live=true on capture_window to opt into live capture. watch_window defaults to live=true. \
+Use output="metadata" to skip the image, output="text" for OCR, or output="changes" with since_id for changes. On macOS 14+, capture_window can stream with live=true and watch_window prefers a stream. Windows and Linux take fresh snapshots even with live=true. \
 Use privacy.masks for known sensitive areas. Optional privacy.auto can miss text. Use save_to to save a full-resolution image. \
 Pass a capture_id as id to get_capture with an optional region or to pin_capture to keep a frame. Compare frames with diff_captures using before_id and after_id. \
 On Windows and macOS builds with Sokol, engine="sokol" requests local multilingual OCR. Use line=true only for a single cropped row. Use ocr_image and decode_codes for text and barcodes, search_history for earlier screenshots, and profile for the previous response's size and delivery times. \

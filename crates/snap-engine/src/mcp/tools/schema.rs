@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use serde_json::{Map, Value, json};
 use snap_core::{Result, t};
 
-use crate::mcp::{privacy, watch};
+use crate::mcp::{live, privacy, watch};
 
 use super::{DEFAULT_RESULTS, MAX_IMAGE_SIDE, MAX_RESULTS, invalid};
 
@@ -369,7 +369,7 @@ fn capture_windows() -> Value {
 
 fn watch_window() -> Value {
     let mut fields = merge([window_options(), watch::properties()]);
-    fields["live"] = json!({ "type": "boolean", "default": true, "description": t("agent_tools.arg.live") });
+    fields["live"] = json!({ "type": "boolean", "default": live::SUPPORTED, "description": t("agent_tools.arg.live") });
     fields["output"]["description"] = json!(t("agent_tools.arg.watch_output"));
     object(fields, &[])
 }
