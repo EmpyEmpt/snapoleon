@@ -2,7 +2,7 @@
 
 The Windows app keeps system OCR as the initial preference. Choose **Sokol OCR** for local Latin and Cyrillic text or **Sokol + Windows** for automatic reader selection. [Reader setup and commands](../SOKOL.md)
 
-## What changed in 0.6.1
+## What changed in 0.6.2
 
 Some Windows Forms bitmaps contain almost-black fringes around small dark letters. The gap between two strokes can disappear. Both readers now estimate coverage from the original subpixels when the surrounding background stays uniform. They keep the original capture untouched. The same operation can hurt compressed text when video chroma bleeds into that background, so the correction requires several consistent strokes.
 
@@ -12,7 +12,7 @@ Windows.Media.Ocr sometimes returns a terminal prompt and its flags as separate 
 
 One Windows x64 machine with English and Russian OCR packs, using the same four synthetic inputs for each reader. The embedded CPU reader used model step 311500 throughout.
 
-| Expected text | Native before | Native 0.6.1 | Sokol before | Sokol 0.6.1 |
+| Expected text | Native before | Native 0.6.2 | Sokol before | Sokol 0.6.2 |
 |---|---:|---:|---:|---:|
 | Multilingual export panel, 16–25 px | 3/11 | 9/11 | 11/11 | 11/11 |
 | Dark terminal, Consolas 18 px | 2/8 | 4/8 | 8/8 | 8/8 |

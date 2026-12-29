@@ -2,11 +2,11 @@
 
 All notable changes to Snapoleon. Versions follow [Semantic Versioning](https://semver.org).
 
-## [0.6.1] - 2026-12-29
+## [0.6.2] - 2026-12-29
 
 ### Windows OCR
 
-- Read 16 languages offline on CPU with [Sokol OCR](https://github.com/EmpyEmpt/snapoleon/blob/v0.6.1/docs/SOKOL.md). Select **Sokol OCR** or **Sokol + Windows** in **Settings → Text and AI**, or use `snapoleon ocr panel.png --engine sokol`. Video search follows your selection. Existing preferences and automatic redaction keep their regular reader.
+- Read 16 languages offline on CPU with [Sokol OCR](https://github.com/EmpyEmpt/snapoleon/blob/v0.6.2/docs/SOKOL.md). Select **Sokol OCR** or **Sokol + Windows** in **Settings → Text and AI**, or use `snapoleon ocr panel.png --engine sokol`. Video search follows your selection. Existing preferences and automatic redaction keep their regular reader.
 - Both Windows readers correct dark fringes around small GDI text and skip the correction when compression has blurred the edges. Windows native OCR also recovers split terminal rows and punctuation, and handles accented vowels better when combining language packs. Review commands and mixed-script paths before using them.
 
 ### Saved frames and files
@@ -15,6 +15,11 @@ All notable changes to Snapoleon. Versions follow [Semantic Versioning](https://
 - Image, project and settings saves use private temporary files. Exporting an image leaves existing `.part` files alone.
 - Pipeline JSON stays parseable when a step reads text or decodes a QR code. Closed output pipes report an I/O error without a panic.
 - Explicit PNG previews now render offscreen on Windows and Linux as well as macOS. Invalid inputs and failed writes return an error status.
+
+### Linux
+
+- AppImage commands now read and save relative paths in the directory you started from. Previously, a file could disappear when the temporary AppImage extraction was removed.
+- OCR and translation settings show language names in the interface language, even when the computer lacks fonts for the selected script.
 
 Reconnect MCP clients after upgrading. Windows installers are unsigned. The Mac app has an ad hoc signature.
 

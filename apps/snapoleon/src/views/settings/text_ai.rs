@@ -33,31 +33,21 @@ impl State {
     }
 }
 
-/// Languages offered as chips next to whatever the system reports, as (BCP-47 code, native name).
-const LANGUAGES: [(&str, &str); 13] = [
-    ("en", "English"),
-    ("ru", "Русский"),
-    ("uk", "Українська"),
-    ("de", "Deutsch"),
-    ("fr", "Français"),
-    ("es", "Español"),
-    ("it", "Italiano"),
-    ("pt", "Português"),
-    ("pl", "Polski"),
-    ("tr", "Türkçe"),
-    ("zh", "中文"),
-    ("ja", "日本語"),
-    ("ko", "한국어"),
-];
+/// Keep the same language names as the translation view. A system can recognize
+/// a script without having a font to display that language's native name.
+const LANGUAGES: [&str; 13] = ["en", "ru", "uk", "de", "fr", "es", "it", "pt", "pl", "tr", "zh", "ja", "ko"];
 
-/// A language code the OCR engine reports ("th-TH", "yue-Hans") as "Thai (th-TH)", or the bare code when the
-/// language has no name in the locale files.
+fn language_choices() -> Vec<(String, String)> {
+    LANGUAGES.into_iter().map(|code| (code.to_owned(), language_label(code))).collect()
+}
+
 fn language_label(code: &str) -> String {
-    if let Some((_, name)) = LANGUAGES.iter().find(|(tag, _)| *tag == code) {
-        return format!("{name} ({code})");
-    }
     let primary = code.split(['-', '_']).next().unwrap_or(code).to_ascii_lowercase();
-    let key = format!("settings.text_ai.lang.{primary}");
+    let key = if crate::views::text::LANGUAGES.contains(&primary.as_str()) {
+        format!("text.lang.{primary}")
+    } else {
+        format!("settings.text_ai.lang.{primary}")
+    };
     let name = snap_core::t(&key);
     if name == key { code.to_owned() } else { format!("{name} ({code})") }
 }
@@ -91,8 +81,6 @@ impl Provider {
 }
 
 pub fn show(ui: &mut Ui, rc: &mut Rows, st: &mut State, cx: &mut ViewCx, set: &mut snap_core::Settings) {
-    // The language chips carry native names, including the CJK ones.
-    snap_ui::ensure_cjk(ui.ctx(), "中文日本語한국어");
     ocr(ui, rc, st, cx, &mut set.ocr);
     translate(ui, rc, st, cx, &mut set.translate);
     ai(ui, rc, st, cx, &mut set.ai);
@@ -147,8 +135,7 @@ fn ocr(ui: &mut Ui, rc: &mut Rows, st: &mut State, cx: &mut ViewCx, o: &mut OcrS
     let statuses: Option<Vec<(OcrEngine, bool, String)>> =
         rc.env.probe.as_ref().map(|p| p.ocr.iter().map(|e| (e.engine, e.available, e.note.clone())).collect());
     let tesseract_langs: Vec<String> = rc.env.probe.as_ref().map(|p| p.ocr_tesseract_langs.clone()).unwrap_or_default();
-    let mut languages: Vec<(String, String)> =
-        LANGUAGES.iter().map(|(code, name)| ((*code).to_owned(), format!("{name} ({code})"))).collect();
+    let mut languages = language_choices();
     // Sokol can read languages without a matching system OCR language pack installed.
     let sokol = if o.sokol_mode == SokolMode::Auto { snap_ocr::sokol_languages() } else { &[] };
     let extra = rc.env.probe.iter().flat_map(|p| p.ocr_native_langs.iter()).chain(o.languages.iter()).map(String::as_str);
@@ -245,8 +232,7 @@ fn translate(ui: &mut Ui, rc: &mut Rows, st: &mut State, cx: &mut ViewCx, t: &mu
         (Provider::DeepL, "settings.text_ai.provider.deepl"),
         (Provider::Ai, "settings.text_ai.provider.ai"),
     ]);
-    let mut targets: Vec<(String, String)> =
-        LANGUAGES.iter().map(|(code, name)| ((*code).to_owned(), format!("{name} ({code})"))).collect();
+    let mut targets = language_choices();
     for code in crate::views::text::LANGUAGES {
         if !targets.iter().any(|(c, _)| c == code) {
             targets.push((code.to_owned(), language_label(code)));

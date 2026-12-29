@@ -84,6 +84,24 @@ fn run_gui(request: Option<snap_core::ipc::Request>, background: bool, mut setti
     } else {
         None
     };
+    // Mesa's implicit Vulkan device selector can wait for an unresponsive Wayland or X11
+    // server even without a surface. Re-exec once to isolate the preview without mutating
+    // the process environment or overriding an explicit choice.
+    #[cfg(target_os = "linux")]
+    if let Some((path, _)) = &preview
+        && std::env::var_os("NODEVICE_SELECT").is_none()
+        && (std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some())
+    {
+        use std::{os::unix::process::CommandExt, process::Command};
+
+        let error = Command::new("/proc/self/exe").args(std::env::args_os().skip(1)).env("NODEVICE_SELECT", "1").exec();
+        let _ = writeln!(
+            stderr().lock(),
+            "{}",
+            snap_core::tf("app.dev.preview_failed", &[("path", &path.display().to_string()), ("error", &error.to_string())])
+        );
+        return ExitCode::FAILURE;
+    }
     // The dev harness never talks to (or replaces) the installed app.
     if dev.is_none() && snap_platform::ipc::instance_running() {
         init_logging(logging::Sink::Console);

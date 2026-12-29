@@ -424,6 +424,8 @@ DX12 or Vulkan on Windows, and Vulkan or GL on Linux. No window can take focus o
 Screen Recording permission is unnecessary. The process exits with code 0 after writing the PNG, 2 for invalid
 preview arguments, or 1 for a rendering, file or adapter failure. Check the exit status before opening an existing
 output path. If no adapter is available, the preview fails without attempting a desktop capture.
+On Linux with a Wayland or X11 display, previews set `NODEVICE_SELECT=1` unless already set. This skips
+Mesa's Vulkan device selection layer, which can wait for the display server even during offscreen rendering.
 Previews show app content only. Native title bar controls, menus, accessibility and desktop interactions
 require separate interactive verification.
 

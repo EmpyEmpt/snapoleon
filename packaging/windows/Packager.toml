@@ -2,7 +2,7 @@
 name = "snapoleon"
 product-name = "Snapoleon"
 identifier = "app.snapoleon"
-version = "0.6.1"
+version = "0.6.2"
 description = "Screen capture, local OCR and recording for people and agents"
 homepage = "https://github.com/EmpyEmpt/snapoleon"
 authors = ["The Snapoleon contributors"]

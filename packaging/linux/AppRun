@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+# Preserve the caller's working directory for CLI, MCP and file associations.
+# Resolve the bundle in a subshell when running the extracted AppDir directly.
+appdir=${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)}
+export LD_LIBRARY_PATH="$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$appdir/usr/bin/snapoleon" "$@"

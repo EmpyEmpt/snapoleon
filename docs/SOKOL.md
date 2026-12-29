@@ -15,7 +15,7 @@ screen access or changing preferences.
 
 ### Windows
 
-Use Snapoleon 0.6.1 or later. In PowerShell, run these
+Use Snapoleon 0.6.2 or later. In PowerShell, run these
 commands in the folder containing the new executable to avoid picking up an older one on PATH.
 
 ```powershell
