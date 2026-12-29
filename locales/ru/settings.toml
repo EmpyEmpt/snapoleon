@@ -855,7 +855,7 @@ ai = "ИИ"
 
 [settings.text_ai.engine]
 auto = "Автоматически"
-sokol_auto = "Sokol + Vision"
+sokol_auto = "Sokol + Windows"
 sokol = "Sokol OCR"
 native = "Системный движок"
 tesseract = "Tesseract"
@@ -864,10 +864,10 @@ ocrs = "Встроенный"
 [settings.text_ai.ocr_engine]
 label = "Движок распознавания"
 desc = "В автоматическом режиме берётся системный движок, а затем остальные."
-with_sokol = "В режиме «Автоматически» сначала используется Apple Vision. Для локальной многоязычной модели выберите Sokol OCR."
-sokol_auto = "Sokol OCR распознаёт поддерживаемые языки. После подготовки Vision проверяет спорные результаты. Скрытие данных — «{engine}»."
-sokol_vision = "Выбранные языки распознаёт Vision. Чтобы начать с Sokol OCR, выберите только поддерживаемые им языки. Скрытие данных — «{engine}»."
-sokol_only = "Sokol OCR работает на этом Mac без Vision. Для скрытия данных остаётся режим «{engine}»."
+with_sokol = "В режиме «Автоматически» сначала используется распознавание Windows. Для локальной многоязычной модели выберите Sokol OCR."
+sokol_auto = "Sokol OCR распознаёт поддерживаемые языки. При низкой уверенности текст читает Windows. Скрытие данных — «{engine}»."
+sokol_vision = "Выбранные языки распознаёт Windows. Чтобы начать с Sokol OCR, выберите только поддерживаемые им языки. Скрытие данных — «{engine}»."
+sokol_only = "Sokol OCR работает на процессоре без переключения на распознавание Windows. Скрытие данных — «{engine}»."
 
 [settings.text_ai.ocr_languages]
 label = "Языки"
@@ -1209,3 +1209,12 @@ desc = "Хранится в связке ключей."
 
 [macos.settings.text_ai.ai_key]
 desc = "Для локальных серверов не нужен. Хранится в связке ключей."
+
+[macos.settings.text_ai.engine]
+sokol_auto = "Sokol + Vision"
+
+[macos.settings.text_ai.ocr_engine]
+with_sokol = "В режиме «Автоматически» сначала используется Apple Vision. Для локальной многоязычной модели выберите Sokol OCR."
+sokol_auto = "Sokol OCR распознаёт поддерживаемые языки. После подготовки Vision проверяет спорные результаты. Скрытие данных — «{engine}»."
+sokol_vision = "Выбранные языки распознаёт Vision. Чтобы начать с Sokol OCR, выберите только поддерживаемые им языки. Скрытие данных — «{engine}»."
+sokol_only = "Sokol OCR работает на этом Mac без Vision. Для скрытия данных остаётся режим «{engine}»."

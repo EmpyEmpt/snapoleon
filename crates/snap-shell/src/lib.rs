@@ -10,9 +10,7 @@
 //! manage windows, and other threads talk to the app through a [`Proxy`].
 
 mod platform;
-#[cfg(target_os = "macos")]
 mod preview;
-#[cfg(target_os = "macos")]
 pub use preview::render_preview;
 mod proxy;
 mod render;

@@ -4,7 +4,17 @@
 countdown = "Capturing in {n}"
 
 [app.dev]
-preview_usage = "Set SNAPOLEON_DEV_SHOT to a PNG path and unset SNAPOLEON_DEV_SHARED_DATA for a private macOS preview. Use SNAPOLEON_DEV_FOREGROUND=1 only for interactive use."
+preview_usage = "Set SNAPOLEON_DEV to a view and SNAPOLEON_DEV_SHOT to a .png path. Unset SNAPOLEON_DEV_SHARED_DATA for private previews."
+preview_failed = "Could not render the preview to {path}. {error}"
+unknown_view = "Unknown SNAPOLEON_DEV view “{view}”. Choose from {views}."
+unknown_page = "Unknown SNAPOLEON_DEV_PAGE “{page}”. Choose from {pages}."
+needs_screen = "Set SNAPOLEON_DEV_SCREEN to a sample image for this preview."
+needs_video = "Set SNAPOLEON_DEV_VIDEO to a local video or SNAPOLEON_DEV_SCREEN to a sample image."
+invalid_delay = "Set SNAPOLEON_DEV_SHOT_DELAY_MS to a nonnegative whole number of milliseconds."
+no_window = "The “{view}” view opened no window."
+
+[macos.app.dev]
+preview_usage = "Set SNAPOLEON_DEV to a view and SNAPOLEON_DEV_SHOT to a .png path. Unset SNAPOLEON_DEV_SHARED_DATA for private previews. Use SNAPOLEON_DEV_FOREGROUND=1 only for interactive use."
 
 [app.tray]
 tooltip = "Snapoleon"

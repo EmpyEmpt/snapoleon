@@ -2,7 +2,7 @@
 //! diagnostics to stderr.
 
 use std::{
-    io::{IsTerminal, Read, Write},
+    io::{IsTerminal, Read, Write, stderr, stdout},
     path::Path,
     sync::{
         Arc, OnceLock,
@@ -31,7 +31,7 @@ const POLL: Duration = Duration::from_millis(100);
 /// Headless execution; returns the process exit code: 0 success, 1 failure, 2 usage error.
 pub fn run(cli: Cli) -> Result<i32> {
     let Some(command) = cli.command else {
-        eprintln!("{}", error_line(&Error::invalid(t("cli.error.no_command"))));
+        let _ = writeln!(stderr().lock(), "{}", error_line(&Error::invalid(t("cli.error.no_command"))));
         return Ok(2);
     };
     snap_platform::policy::load();
@@ -40,7 +40,7 @@ pub fn run(cli: Cli) -> Result<i32> {
     match execute(command, settings) {
         Ok(code) => Ok(code),
         Err(e) => {
-            eprintln!("{}", error_line(&e));
+            let _ = writeln!(stderr().lock(), "{}", error_line(&e));
             Ok(if matches!(e, Error::Invalid(_)) { 2 } else { 1 })
         }
     }
@@ -67,7 +67,7 @@ fn execute(command: Command, settings: Settings) -> Result<i32> {
         Command::Doctor { json } => system::doctor_cmd(json),
         #[cfg(unix)]
         Command::InstallCli { dir } => {
-            println!("{}", system::install_cli(dir.as_deref())?.display());
+            writeln!(stdout().lock(), "{}", system::install_cli(dir.as_deref())?.display())?;
             Ok(0)
         }
         #[cfg(windows)]
@@ -75,13 +75,13 @@ fn execute(command: Command, settings: Settings) -> Result<i32> {
             if remove {
                 system::windows_path::remove()?;
             } else {
-                println!("{}", system::install_cli(None)?.display());
+                writeln!(stdout().lock(), "{}", system::install_cli(None)?.display())?;
             }
-            eprintln!("{}", t("cli.install.restart_shell"));
+            let _ = writeln!(stderr().lock(), "{}", t("cli.install.restart_shell"));
             Ok(0)
         }
         Command::Url { .. } | Command::Edit { .. } | Command::Pin { .. } | Command::Settings | Command::Quit => {
-            eprintln!("{}", error_line(&Error::unsupported(t("cli.error.needs_app").into_owned())));
+            let _ = writeln!(stderr().lock(), "{}", error_line(&Error::unsupported(t("cli.error.needs_app").into_owned())));
             Ok(1)
         }
     }
@@ -92,11 +92,13 @@ fn execute(command: Command, settings: Settings) -> Result<i32> {
 /// Pipelines run from the terminal: notices and progress on stderr, text results on stdout.
 struct CliUi {
     progress_on_tty: bool,
+    json: bool,
+    output_error: OnceLock<std::io::Error>,
 }
 
 impl CliUi {
-    fn new() -> Self {
-        Self { progress_on_tty: std::io::stderr().is_terminal() }
+    fn new(json: bool) -> Self {
+        Self { progress_on_tty: stderr().is_terminal(), json, output_error: OnceLock::new() }
     }
 }
 
@@ -108,7 +110,7 @@ impl PipelineUi for CliUi {
     fn notify(&self, n: &Notice) {
         // Failures are reported once, by `run`, as the final error line.
         if n.kind != NoticeKind::Error {
-            eprintln!("{}: {}", n.title, n.body);
+            let _ = writeln!(stderr().lock(), "{}: {}", n.title, n.body);
         }
     }
     fn progress(&self, label: &str, frac: Option<f32>) {
@@ -120,10 +122,15 @@ impl PipelineUi for CliUi {
             (false, Some(f)) => format!("{label} {:.0}%", f * 100.0),
             (false, None) => format!("{label}\u{2026}"),
         };
-        eprint!("\r{line:<48}\r");
+        let _ = write!(stderr().lock(), "\r{line:<48}\r");
     }
     fn show_text(&self, _title: &str, text: &str) {
-        println!("{text}");
+        // The JSON outcome already contains text and codes. Plain output can fail here, but the callback can't return an error.
+        if !self.json
+            && let Err(e) = writeln!(stdout().lock(), "{text}")
+        {
+            let _ = self.output_error.set(e);
+        }
     }
 }
 
@@ -172,7 +179,7 @@ fn capture_cmd(args: CaptureArgs, mut settings: Settings) -> Result<i32> {
     let (width, height, screen_rect) = (cap.image.width(), cap.image.height(), cap.screen_rect);
     let window = cap.window.as_deref().filter(|_| args.json).map(agent::window_json);
     let save = SaveOptions { path: args.out, format, ..SaveOptions::default() };
-    let outcome = engine.run_steps_with_save(cap, &steps, &save, &CliUi::new())?;
+    let outcome = engine.run_steps_with_save(cap, &steps, &save, &CliUi::new(args.json))?;
     if args.json {
         let mut value = outcome_json(&outcome);
         value["width"] = json!(width);
@@ -183,23 +190,24 @@ fn capture_cmd(args: CaptureArgs, mut settings: Settings) -> Result<i32> {
         }
         print_json(&value)?;
     } else {
-        print_outcome(&outcome);
+        print_outcome(&outcome)?;
     }
     Ok(0)
 }
 
 pub(super) fn print_json(value: &impl serde::Serialize) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(value).map_err(|e| Error::Other(e.into()))?);
+    writeln!(stdout().lock(), "{}", serde_json::to_string_pretty(value).map_err(|e| Error::Other(e.into()))?)?;
     Ok(())
 }
 
 /// The shareable result on stdout: the link if there is one, else the file.
-fn print_outcome(o: &Outcome) {
+fn print_outcome(o: &Outcome) -> Result<()> {
     if let Some(link) = &o.link {
-        println!("{}", link.best());
+        writeln!(stdout().lock(), "{}", link.best())?;
     } else if let Some(file) = &o.file {
-        println!("{}", file.display());
+        writeln!(stdout().lock(), "{}", file.display())?;
     }
+    Ok(())
 }
 
 fn outcome_json(o: &Outcome) -> serde_json::Value {
@@ -273,7 +281,7 @@ fn record_cmd(args: RecordArgs, settings: Settings) -> Result<i32> {
 
     let interrupted = interrupted();
     let recorder = snap_record::start(options)?;
-    eprintln!("{}", t(if args.duration.is_some() { "cli.record.started_timed" } else { "cli.record.started" }));
+    let _ = writeln!(stderr().lock(), "{}", t(if args.duration.is_some() { "cli.record.started_timed" } else { "cli.record.started" }));
     let enter = Arc::new(AtomicBool::new(false));
     if args.duration.is_none() {
         let enter = enter.clone();
@@ -297,7 +305,7 @@ fn record_cmd(args: RecordArgs, settings: Settings) -> Result<i32> {
     if let Err(e) = engine.add_recording(&recording, context) {
         tracing::warn!("recording not added to history: {e}");
     }
-    println!("{}", recording.path.display());
+    writeln!(stdout().lock(), "{}", recording.path.display())?;
     Ok(0)
 }
 
@@ -343,7 +351,7 @@ fn ocr_cmd(args: OcrArgs, settings: &Settings) -> Result<i32> {
     crate::pixels::restore_origin(&mut result, args.region);
     let text = || code.unwrap_or_else(|| result.text());
     if result.provisional && !args.json && !args.profile {
-        eprintln!("{}", t("cli.ocr.provisional"));
+        let _ = writeln!(stderr().lock(), "{}", t("cli.ocr.provisional"));
     }
     if args.json || args.profile {
         let mut value = serde_json::to_value(&result).map_err(|e| Error::Other(e.into()))?;
@@ -360,14 +368,14 @@ fn ocr_cmd(args: OcrArgs, settings: &Settings) -> Result<i32> {
     } else if args.markdown || args.tsv {
         let table = if args.markdown { result.to_markdown_table() } else { result.to_tsv() };
         let Some(table) = table else {
-            eprintln!("{}", t("cli.ocr.no_table"));
+            let _ = writeln!(stderr().lock(), "{}", t("cli.ocr.no_table"));
             return Ok(1);
         };
-        println!("{table}");
+        writeln!(stdout().lock(), "{table}")?;
     } else {
         let text = text();
         if !text.trim().is_empty() {
-            println!("{text}");
+            writeln!(stdout().lock(), "{text}")?;
         }
     }
     Ok(0)
@@ -378,14 +386,14 @@ fn qr_cmd(action: QrCommand) -> Result<i32> {
         QrCommand::Decode { input, json } => {
             let codes = snap_ocr::codes::decode(&load_image(&input)?);
             if codes.is_empty() {
-                eprintln!("{}", t("cli.qr.none_found"));
+                let _ = writeln!(stderr().lock(), "{}", t("cli.qr.none_found"));
                 return Ok(1);
             }
             if json {
                 print_json(&codes)?;
             } else {
                 for code in &codes {
-                    println!("{}", code.text);
+                    writeln!(stdout().lock(), "{}", code.text)?;
                 }
             }
             Ok(0)
@@ -396,7 +404,7 @@ fn qr_cmd(action: QrCommand) -> Result<i32> {
                 write_stdout(&snap_image::encode::encode(&img, ImageFormat::Png, 100, false, None)?)?;
             } else {
                 snap_image::encode::save(&img, &out, ImageFormat::Png, 100, false, None)?;
-                println!("{}", out.display());
+                writeln!(stdout().lock(), "{}", out.display())?;
             }
             Ok(0)
         }
@@ -404,7 +412,7 @@ fn qr_cmd(action: QrCommand) -> Result<i32> {
 }
 
 fn write_stdout(bytes: &[u8]) -> Result<()> {
-    let mut out = std::io::stdout().lock();
+    let mut out = stdout().lock();
     out.write_all(bytes)?;
     out.flush()?;
     Ok(())
@@ -424,11 +432,11 @@ fn upload_cmd(args: UploadArgs, settings: Settings) -> Result<i32> {
     let engine = Engine::new(settings);
     let steps = [Step::Upload { destination: args.destination }, Step::Shorten];
     let kind = if is_video { CaptureKind::Recording } else { CaptureKind::File };
-    let outcome = engine.run_file(&args.file, kind, &steps, &CliUi::new())?;
+    let outcome = engine.run_file(&args.file, kind, &steps, &CliUi::new(false))?;
     let link = outcome.link.ok_or_else(|| Error::NotFound(t("engine.error.no_link").into_owned()))?;
     let title = args.file.file_stem().map(|s| s.to_string_lossy().into_owned());
     let text = share::format_link(&link, format, title.as_deref(), is_image);
-    println!("{text}");
+    writeln!(stdout().lock(), "{text}")?;
     if args.copy {
         snap_platform::clipboard::set_text(&text)?;
     }
@@ -450,12 +458,13 @@ fn history_cmd(action: HistoryCommand) -> Result<i32> {
             .unwrap_or_default();
         let kind = serde_json::to_value(e.kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
         let file = e.file.as_ref().map(|f| f.display().to_string()).unwrap_or_default();
-        println!(
+        writeln!(
+            stdout().lock(),
             "{}\t{when}\t{kind}\t{}\t{}\t{file}",
             e.id,
             e.context.app_name.as_deref().unwrap_or_default(),
             e.context.window_title.as_deref().unwrap_or_default()
-        );
+        )?;
     }
     Ok(0)
 }
@@ -467,7 +476,7 @@ fn pipeline_cmd(action: PipelineCommand, settings: Settings) -> Result<i32> {
                 print_json(&settings.pipelines)?;
             } else {
                 for p in &settings.pipelines {
-                    println!("{}\t{}\t{}", p.id, p.name, p.steps.iter().map(step_name).collect::<Vec<_>>().join(","));
+                    writeln!(stdout().lock(), "{}\t{}\t{}", p.id, p.name, p.steps.iter().map(step_name).collect::<Vec<_>>().join(","))?;
                 }
             }
             Ok(0)
@@ -478,11 +487,15 @@ fn pipeline_cmd(action: PipelineCommand, settings: Settings) -> Result<i32> {
                 .map(|p| p.steps.clone())
                 .ok_or_else(|| Error::NotFound(tf("engine.error.no_pipeline", &[("id", &id)])))?;
             let engine = Engine::new(settings);
-            let outcome = engine.run_file(&image, CaptureKind::File, &steps, &CliUi::new())?;
+            let ui = CliUi::new(json);
+            let outcome = engine.run_file(&image, CaptureKind::File, &steps, &ui)?;
+            if let Some(e) = ui.output_error.into_inner() {
+                return Err(e.into());
+            }
             if json {
                 print_json(&outcome_json(&outcome))?;
             } else {
-                print_outcome(&outcome);
+                print_outcome(&outcome)?;
             }
             Ok(0)
         }

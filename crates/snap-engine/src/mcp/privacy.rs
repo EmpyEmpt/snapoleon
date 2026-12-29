@@ -94,21 +94,42 @@ pub(super) struct Privacy<'a> {
 
 /// A report with the same mask count can cover entirely different text.
 /// Keep the request's actual policy in memory, outside of the wire metadata.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Scope {
-    kinds: Vec<RedactKind>,
     manual: Vec<Rect>,
+    scans: Vec<Scan>,
+}
+
+// An automatic scan reads the pixels left by earlier masks. Its detections
+// can change between observations, but the input area and policy must match.
+#[derive(Clone, PartialEq)]
+struct Scan {
+    area: Rect,
+    prior_masks: usize,
+    kinds: Vec<RedactKind>,
 }
 
 impl Scope {
     pub(super) fn heap_bytes(&self) -> usize {
-        self.kinds.capacity() * size_of::<RedactKind>() + self.manual.capacity() * size_of::<Rect>()
+        self.manual.capacity() * size_of::<Rect>()
+            + self.scans.capacity() * size_of::<Scan>()
+            + self.scans.iter().map(|scan| scan.kinds.capacity() * size_of::<RedactKind>()).sum::<usize>()
     }
 }
 
 impl<'a> Privacy<'a> {
-    pub(super) fn scope(&self) -> Option<Scope> {
-        self.enabled().then(|| Scope { kinds: self.kinds.clone(), manual: self.manual.clone() })
+    pub(super) fn scope(&self, parent: Option<&Scope>, area: Rect) -> Option<Scope> {
+        if !self.enabled() {
+            return parent.cloned();
+        }
+        let mut scope = parent.cloned().unwrap_or_default();
+        if !self.kinds.is_empty() {
+            scope.scans.push(Scan { area, prior_masks: scope.manual.len(), kinds: self.kinds.clone() });
+        }
+        // A replay's mask coordinates are local to the stored crop. Keep
+        // every mask in the original source space for baseline comparisons.
+        scope.manual.extend(self.manual.iter().map(|r| Rect::new(area.x + r.x, area.y + r.y, r.w, r.h)));
+        Some(scope)
     }
 
     pub(super) fn for_pixels(engine: &Engine, args: &Value, cancelled: &'a AtomicBool) -> Result<Self> {

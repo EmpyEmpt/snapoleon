@@ -1,17 +1,37 @@
 # Sokol OCR in Snapoleon
 
-Snapoleon 0.5.0 for macOS 14 or later includes [Sokol OCR](https://github.com/EmpyEmpt/sokol-ocr).
-It reads screenshots locally, labels languages and returns the positions of text. Use
-`--engine sokol` for one read or [choose Sokol OCR in Settings](#choose-the-local-reader-in-the-app)
-for the desktop and new agent requests. A fresh profile tries Apple Vision first.
+[Sokol OCR](https://github.com/EmpyEmpt/sokol-ocr) reads screenshots locally, labels languages
+and returns text positions. Use `--engine sokol` for one read or
+[choose Sokol OCR in Settings](#choose-the-local-reader-in-the-app) for the desktop and new
+agent requests. A fresh profile tries system OCR first.
 
 For agents, [read a file](#read-a-file-from-an-agent) or [follow one background window](#observe-a-window-from-an-agent).
-On Windows and Linux use the [platform OCR options](CLI.md#choosing-an-ocr-engine).
+On Linux use the [platform OCR options](CLI.md#choosing-an-ocr-engine).
 
 ## Check your copy with a saved image
 
 Replace `panel.png` with an existing screenshot. This works without opening a window, granting
-screen access or changing preferences. Use the installed app directly to check the exact build.
+screen access or changing preferences.
+
+### Windows
+
+Use Snapoleon 0.6.0 or later. In PowerShell, run these
+commands in the folder containing the new executable to avoid picking up an older one on PATH.
+
+```powershell
+.\snapoleon.exe doctor --json
+.\snapoleon.exe ocr panel.png --engine sokol --profile
+.\snapoleon.exe ocr panel.png --engine native --profile
+```
+
+The embedded reader runs on CPU and has 16 languages. It needs no GPU, Windows language pack,
+model download or separate Sokol installation. Look for `engine` set to `sokol` and
+`profile.active_device` set to `cpu`. Use `--engine native` to require Windows.Media.Ocr.
+The ZIP and installers include `Sokol-Notices.zip` with license and model credits.
+
+### macOS
+
+Use the installed app directly to check the exact build.
 
 ```sh
 SNAP=/Applications/Snapoleon.app/Contents/MacOS/snapoleon
@@ -19,16 +39,18 @@ SNAP=/Applications/Snapoleon.app/Contents/MacOS/snapoleon
 "$SNAP" ocr panel.png --engine sokol --profile
 ```
 
+### Language coverage
+
 In the doctor report, `exe` identifies this command and `app.exe` identifies a running desktop
 copy if present. Look for `ocr.sokol_compiled: true` and count the codes in `ocr.sokol_languages`.
 
-| [Reader](MACOS.md#desktop-ocr-settings) | Recognition languages |
+| Reader | Recognition languages |
 |---|---|
 | Embedded model (16) | English, Russian, Spanish, French, German, Portuguese, Italian, Dutch, Turkish, Polish, Ukrainian, Vietnamese, Indonesian, Czech, Swedish, Romanian |
 | macOS app (24) | All 16 plus Chinese, Japanese, Korean, Arabic, Hindi, Bengali, Thai and Hebrew through local Core ML packs |
 
 The [macOS bundle](MACOS.md#sokol-ocr) carries the extra readers in `Contents/Resources/SokolPacks`.
-Keep the app together. If doctor reports 16 languages, check whether you ran a bare executable
+Keep the app together. If doctor reports 16 languages on a Mac, check whether you ran a bare executable
 or set `SNAPOLEON_SOKOL_PACKS`. An empty override disables the packs. Doctor reports configured
 coverage without loading the models. Try an image in the language you need. First use can take
 several seconds.
@@ -47,21 +69,21 @@ several seconds.
   recognized text. Neither guarantees correctness. Short labels, names, shared characters
   and numbers can be ambiguous. Nearby headings and columns can affect the language tag.
 - `profile.ocr_ms` measures recognition in this call. `profile.model_step` and
-  `profile.active_device` describe the embedded reader. You may see `cpu` even when Core ML
-  handles other scripts. The build receipt is in `Contents/Resources/SokolBuild.json`.
+  `profile.active_device` describe the embedded reader. On macOS you may see `cpu` even when Core ML
+  handles other scripts. The Mac build receipt is in `Contents/Resources/SokolBuild.json`.
 
 ### Read a line, code or a table
 
 ```sh
-"$SNAP" ocr panel.png --engine sokol --region 24,60,320,36 --line --literal --json
-"$SNAP" ocr editor.png --engine sokol --code
-"$SNAP" ocr grid.png --engine sokol --tsv
+snapoleon ocr panel.png --engine sokol --region 24,60,320,36 --line --literal --json
+snapoleon ocr editor.png --engine sokol --code
+snapoleon ocr grid.png --engine sokol --tsv
 ```
 
 Replace the example rectangle with `x,y,width,height` in original image pixels. Boxes keep
 that origin. Use `--line` for one tightly cropped row and `--literal` to skip contextual
 correction for identifiers. For mixed scripts, start with the regular page read. The
-multilingual build also looks for rotated, stacked and curved labels on ordinary still
+Mac app with additional packs also looks for rotated, stacked and curved labels on ordinary still
 images. This extra pass is skipped for single-line, literal and incremental reads.
 Use original-resolution images. Tiny type, icons and text over photos can produce missing
 or spurious words.
@@ -83,8 +105,8 @@ ocr_image({"capture_id":"FRAME","engine":"sokol","format":"lines","profile":true
 find({"capture_id":"FRAME","query":"Export","crop":true})
 ```
 
-[Preparation](MCP.md#prepare-a-macos-reader) runs in the background. Check `profile({})` for
-`ocr.sokol` and `ocr.sokol_packs`. File calls use pixels alone. The client receives the returned
+[Preparation](MCP.md#prepare-a-local-reader) runs in the background. Check `profile({})` for
+`ocr.sokol` and, on macOS, `ocr.sokol_packs`. File calls use pixels alone. The client receives the returned
 text and any requested crop. Use `"format":"code"` for source code or `"format":"words"` for
 estimated word positions.
 
@@ -126,14 +148,15 @@ Select **Settings → Text and AI → Text recognition → Recognition engine �
 Hover over **Automatic detection** to see the languages. This selection keeps your previous
 language preferences for other engines. Automatic redaction uses the regular recognizer.
 
-The default **Automatic** tries Apple Vision first. **Sokol + Vision** and the
-[CLI](CLI.md#choosing-an-ocr-engine) option `--engine auto` try Sokol if all preferred
-languages are supported. Vision can handle uncertain, empty or failed reads. Treat
-`provisional: true` as tentative. Use `--engine native` to request Vision directly.
+The default **Automatic** tries Windows OCR or Apple Vision first. Choose **Sokol + Windows**
+or **Sokol + Vision** to try Sokol first when it supports all preferred languages. The
+[CLI](CLI.md#choosing-an-ocr-engine) equivalent is `--engine auto`. The system reader can
+handle uncertain, empty or failed reads. Treat `provisional: true` during Vision startup as
+tentative. Use `--engine native` to request the system reader directly.
 
 ![Sokol OCR selected in Text and AI with 24 languages detected automatically](images/sokol-settings.png)
 
-## Find and select text on screen
+## Find and select text on macOS
 
 | Task | Mac menu bar or default shortcut |
 |---|---|
@@ -166,7 +189,7 @@ choose **Translation**. The initial preview stays local.
   area. Pause or close it **before switching tabs or documents**. Pending requests can finish.
   Moving or resizing the source stops updates. Fast changes can be missed.
 
-## Search and protect a recording
+## Search and protect a recording on macOS
 
 **Record region** uses **Option+Shift+Cmd+R**. Stop with **Option+Shift+Cmd+Period**.
 

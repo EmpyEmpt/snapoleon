@@ -38,8 +38,10 @@ can also have `enabled`, `checked` or `selected`. Missing states are unknown.
 Use **`find`** with the returned `capture_id` to search exactly those pixels and controls, even after
 the window changes. A replay of a `look` or `find` capture inherits the original engine unless you
 request another one. Repeat any nondefault recognition flags and file region for a cache hit.
-A new privacy mask creates a separate image with its own settings. For example, a heading and
-a disabled button might both say “Export package”.
+Adding a privacy mask to a saved observation creates a separate image. It keeps the reader and
+previous masks, then recognizes the newly masked pixels afresh.
+
+For example, a heading and a disabled button might both say “Export package”.
 
 ```json
 {"capture_id":"previous_capture_id","query":"export package","role":"button","enabled":false,"crop":true}
@@ -89,7 +91,7 @@ Call **`watch_window`** to wait up to 30 seconds for PLAY to stay visible for 30
 Snapoleon samples locally and returns metadata by default. In `structuredContent`, check
 `watch.matched` and `watch.timed_out`. Use the final `capture_id` with `get_capture` to see the last
 observation, even on timeout. Add `"output":"image"` to the watch to receive the preview in the same reply.
-For a supported label on a Mac, see [choosing Sokol for a watch](#incremental-ocr).
+For a supported label on Windows or macOS, see [choosing Sokol for a watch](#incremental-ocr).
 
 To see what changed **now**, call **`capture_window`** with a previous capture ID from this session.
 
@@ -244,6 +246,9 @@ Masks are opaque black rectangles in full-resolution source pixels **before** th
 scale changed, check the positions before starting another watch. A layout change within the same
 bounds can also move sensitive text outside a mask.
 
+On a saved image, new masks use coordinates within that image. A replay cannot undo earlier
+masks. To compare observations, keep the same mask rectangles and automatic scan order.
+
 `privacy.auto` scans the full original image for likely secrets and categories selected in
 Privacy settings. The scan uses the saved regular engine and languages, ignoring Sokol mode,
 per-request overrides and line hints. A failed scan stops the request. A successful scan can still
@@ -284,15 +289,19 @@ current layout and filters. Check `inspection.truncated`. Custom controls may ha
 
 ## Read text with Sokol
 
-On macOS, use `"engine":"sokol"` to require [Sokol OCR](SOKOL.md) or `"engine":"native"`
-to require Apple Vision. With `"engine":"auto"`, Sokol reads supported language selections
-first and Vision can handle other languages, failures, empty results and uncertain frames.
-Check `engine` in the reply. A result of `sokol+local-packs` means the script readers were
-enabled, even if the embedded model could read the entire image.
+On Windows or macOS, use `"engine":"sokol"` to require [Sokol OCR](SOKOL.md).
+Windows builds from 0.6.0 support 16 embedded languages on CPU. The Mac app adds
+eight languages with Core ML.
 
-Omit `engine` on a fresh observation to follow saved preferences. A fresh macOS profile uses
-Vision first. Windows uses Windows.Media.Ocr for `native` and `auto`. On Linux, `auto` uses
-Tesseract and `native` is unavailable. See [engine choices](CLI.md#choosing-an-ocr-engine).
+Use `"engine":"native"` for Windows.Media.Ocr or Apple Vision. With `"engine":"auto"`,
+Sokol reads supported language selections first. System OCR can handle other languages,
+failures, empty results and uncertain pages. Check `engine` in the reply.
+A result of `sokol+local-packs` means the Mac script readers were enabled, even if the embedded
+model could read the entire image.
+
+Omit `engine` on a fresh observation to follow saved preferences. A fresh profile tries system
+OCR first where available. On Linux, `auto` uses Tesseract and `native` is unavailable.
+See [engine choices](CLI.md#choosing-an-ocr-engine).
 The server refreshes saved OCR settings between requests. Reconnect after upgrading the binary.
 
 To locate drawn text in a stored frame, call **`ocr_image`** with its `capture_id` or use `path`
@@ -394,7 +403,7 @@ settings and options. The stream keeps one OCR reference and up to 256 KiB of di
 memory for up to 10 seconds of OCR inactivity.
 Older IDs and masked live captures use independent reads unless a cached result is available.
 
-### Prepare a macOS reader
+### Prepare a local reader
 
 Call **`profile`** early in a persistent session to request background preparation.
 This call uses no screen pixels and leaves desktop preferences unchanged.
@@ -403,9 +412,11 @@ This call uses no screen pixels and leaves desktop preferences unchanged.
 {"prepare_ocr":"auto"}
 ```
 
-Choose `sokol` for the local multilingual reader, `native` for Apple Vision or `auto` for
-Vision plus Sokol when the language selection allows it. Call `profile` with `{}` on the same
-connection to check progress without waiting for compilation.
+Choose `sokol` to prepare the embedded reader. On Windows, `auto` prepares it only for
+supported language preferences. Windows.Media.Ocr has no preparation step, so the Windows
+schema offers `sokol` and `auto` only. Both `ocr.vision` and `ocr.sokol_packs` report
+`unavailable`. On macOS, `native` prepares Vision and `auto` prepares Vision plus Sokol when
+the language selection allows it. Call `profile` with `{}` on the same connection to check progress.
 
 | Field | What `ready` means |
 |---|---|

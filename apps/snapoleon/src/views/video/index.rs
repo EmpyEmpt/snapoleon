@@ -1,7 +1,11 @@
 //! One worker owns the incremental OCR session. Only text and normalized line bounds return to the
 //! view. Sampling uses the same seek path as the player without persisting an index or raw frames.
 
-use snap_core::{Error, RectF, Result, settings::OcrSettings, t};
+use snap_core::{
+    Error, RectF, Result,
+    settings::{OcrSettings, SokolMode},
+    t,
+};
 use snap_ocr::{OcrBackend, OcrOptions, OcrSession};
 use snap_record::edit::{self, Mask, VideoInfo};
 use std::{
@@ -43,9 +47,19 @@ pub(super) fn scan(
     cancel: &AtomicBool,
     mut receive: impl FnMut(Sample),
 ) -> Result<()> {
-    // Explicit Auto on builds without Sokol means local system OCR (Tesseract on Linux).
-    // Desktop Auto can download optional models and is deliberately not used here.
-    let engine = if snap_ocr::sokol_compiled() { OcrBackend::Sokol } else { OcrBackend::Auto };
+    // Keep video indexing offline. Desktop Auto can download optional models.
+    // On Windows preserve native indexing unless the user opted into Sokol.
+    let engine = if !snap_ocr::sokol_compiled() {
+        OcrBackend::Auto
+    } else if cfg!(windows) {
+        match settings.sokol_mode {
+            SokolMode::Off => OcrBackend::Native,
+            SokolMode::Auto => OcrBackend::Auto,
+            SokolMode::Only => OcrBackend::Sokol,
+        }
+    } else {
+        OcrBackend::Sokol
+    };
     let options = OcrOptions { engine, ..Default::default() };
     let mut session = OcrSession::default();
     let mut bytes = 0;

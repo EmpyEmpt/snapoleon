@@ -33,7 +33,6 @@ pub(crate) struct Core<E: Send + 'static> {
     pub theme_init: Box<dyn Fn(&egui::Context)>,
     pub proxy: Proxy<E>,
     pub gfx: Option<Gfx>,
-    #[cfg(target_os = "macos")]
     pub previews: std::collections::BTreeMap<WindowKey, WindowSpec>,
     pub windows: HashMap<WindowKey, WindowState>,
     pub ids: HashMap<WindowId, WindowKey>,
@@ -57,7 +56,6 @@ impl<E: Send + 'static> Core<E> {
             theme_init: cfg.theme_init,
             proxy,
             gfx,
-            #[cfg(target_os = "macos")]
             previews: Default::default(),
             windows: HashMap::new(),
             ids: HashMap::new(),
@@ -104,7 +102,6 @@ impl<E: Send + 'static> Shell<'_, E> {
     pub fn open(&mut self, spec: WindowSpec) -> WindowKey {
         let key = self.core.next_key;
         self.core.next_key += 1;
-        #[cfg(target_os = "macos")]
         if self.offscreen() {
             self.core.previews.insert(key, spec);
             return key;
@@ -223,7 +220,6 @@ impl<E: Send + 'static> Shell<'_, E> {
     /// Destroy a window. The app is told through [`ShellApp::closed`](crate::ShellApp::closed)
     /// once the current callback returns.
     pub fn close(&mut self, w: WindowKey) {
-        #[cfg(target_os = "macos")]
         if self.core.previews.remove(&w).is_some() {
             self.core.closed.push(w);
             return;
@@ -232,7 +228,6 @@ impl<E: Send + 'static> Shell<'_, E> {
     }
 
     pub fn exists(&self, w: WindowKey) -> bool {
-        #[cfg(target_os = "macos")]
         if self.offscreen() {
             return self.core.previews.contains_key(&w);
         }
@@ -455,7 +450,6 @@ impl<E: Send + 'static> Shell<'_, E> {
     }
 
     pub fn windows_with_tag(&self, tag: &str) -> Vec<WindowKey> {
-        #[cfg(target_os = "macos")]
         if self.offscreen() {
             return self.core.previews.iter().filter(|(_, s)| s.tag == tag).map(|(key, _)| *key).collect();
         }
@@ -467,7 +461,6 @@ impl<E: Send + 'static> Shell<'_, E> {
     /// Stop the event loop; `run` returns after the current callback. When macOS asked the app to quit (logout,
     /// restart, Quit in the Dock) and waits for the answer, the answer is given instead and the OS ends the process.
     pub fn quit(&mut self) {
-        #[cfg(target_os = "macos")]
         if self.offscreen() {
             self.core.previews.clear();
             return;

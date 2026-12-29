@@ -84,9 +84,9 @@ out = "Write the video here"
 [cli.arg.ocr]
 code = "Estimate indentation and strip a detected line-number gutter. JSON keeps the raw boxes"
 region = "Read a rectangle in image pixels. Boxes keep the original image origin"
-literal = "Skip script and spacing correction in Sokol or language correction in Vision"
+literal = "Skip script and spacing correction in Sokol"
 input = 'Image file, or "-" to read the image from stdin'
-engine = "Override OCR for this image. native uses system OCR, sokol runs the local multilingual reader, auto respects language preferences"
+engine = "Override OCR for this image. native uses system OCR, sokol requires the local multilingual model, auto tries Sokol for supported languages before system OCR"
 line = "Read a single tightly cropped line. Selects Sokol unless --engine auto is set"
 profile = "Include loading, OCR and total times in milliseconds (implies --json)"
 markdown = "Print a table as Markdown"
@@ -204,3 +204,6 @@ temporary = "Snapoleon is running from a disk image or a temporary copy. Move Sn
 
 [macos.cli.arg]
 background = "Start in the menu bar without showing a window"
+
+[macos.cli.arg.ocr]
+literal = "Skip script and spacing correction in Sokol or language correction in Vision"

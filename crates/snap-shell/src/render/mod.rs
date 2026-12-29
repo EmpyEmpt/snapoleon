@@ -18,7 +18,6 @@ use winit::{
 mod backend_gl;
 #[cfg(renderer_wgpu)]
 mod backend_wgpu;
-#[cfg(target_os = "macos")]
 pub(crate) use backend_wgpu::PreviewRenderer;
 
 /// Environment variable that picks the backend.

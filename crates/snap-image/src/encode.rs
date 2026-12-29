@@ -1,7 +1,7 @@
 //! Encoding, decoding and size-targeted export. Output carries no metadata beyond the pixel density.
 
 use std::borrow::Cow;
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use std::path::Path;
 
 use image::codecs::jpeg::{JpegEncoder, PixelDensity};
@@ -172,7 +172,10 @@ fn png_scale(bytes: &[u8]) -> Option<f32> {
 /// [`encode`], written atomically (temp file + rename); returns the number of bytes written.
 pub fn save(img: &RgbaImage, path: &Path, fmt: ImageFormat, quality: u8, optimize_png: bool, scale: Option<f32>) -> Result<u64> {
     let bytes = encode(img, fmt, quality, optimize_png, scale)?;
-    write_atomic(path, &bytes)?;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    snap_core::paths::write_atomic(path, |mut file| Ok(file.write_all(&bytes)?))?;
     Ok(bytes.len() as u64)
 }
 
@@ -183,20 +186,6 @@ pub fn format_from_path(path: &Path) -> Option<ImageFormat> {
         "webp" => Some(ImageFormat::Webp),
         _ => None,
     }
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".part");
-    let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })?;
-    Ok(())
 }
 
 /// Written with `png` directly: the `image` crate's encoder has no way to add the pHYs chunk.

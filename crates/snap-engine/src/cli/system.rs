@@ -1,5 +1,6 @@
 //! Commands about the installation rather than about images: `list`, `doctor` and `install-cli`.
 
+use std::io::{Write, stdout};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -22,7 +23,7 @@ pub(super) fn list_cmd(what: ListCommand) -> Result<i32> {
             } else {
                 for m in &monitors {
                     let primary = if m["primary"] == true { t("cli.list.primary") } else { "".into() };
-                    println!("{}\t{}\t{}\t{}x\t{primary}", m["index"], text(&m["name"]), rect(m), m["scale_factor"]);
+                    writeln!(stdout().lock(), "{}\t{}\t{}\t{}x\t{primary}", m["index"], text(&m["name"]), rect(m), m["scale_factor"])?;
                 }
             }
         }
@@ -32,13 +33,13 @@ pub(super) fn list_cmd(what: ListCommand) -> Result<i32> {
                 print_json(&windows)?;
             } else {
                 for w in &windows {
-                    println!("{}\t{}\t{}\t{}", w["id"], text(&w["app"]), text(&w["title"]), rect(w));
+                    writeln!(stdout().lock(), "{}\t{}\t{}\t{}", w["id"], text(&w["app"]), text(&w["title"]), rect(w))?;
                 }
             }
             #[cfg(target_os = "macos")]
             if !agent::can_read_screen() {
                 let host = agent::host_app().unwrap_or_else(|| t("engine.agent.unknown_host").into_owned());
-                eprintln!("{}", tf("cli.list.no_titles", &[("host", &host)]));
+                let _ = writeln!(std::io::stderr().lock(), "{}", tf("cli.list.no_titles", &[("host", &host)]));
             }
         }
     }
@@ -61,7 +62,7 @@ pub(super) fn doctor_cmd(json: bool) -> Result<i32> {
     if json {
         print_json(&report)?;
     } else {
-        print_report(&report);
+        print_report(&report)?;
     }
     Ok(0)
 }
@@ -109,7 +110,7 @@ fn report() -> Value {
     })
 }
 
-fn print_report(r: &Value) {
+fn print_report(r: &Value) -> Result<()> {
     let yes_no = |v: &Value| if v == true { t("cli.doctor.yes") } else { t("cli.doctor.no") };
     let mut rows: Vec<(String, String)> = vec![
         (t("cli.doctor.version").into_owned(), format!("{} ({})", text(&r["version"]), platform(r))),
@@ -136,9 +137,9 @@ fn print_report(r: &Value) {
         (false, _) => t("cli.doctor.app_stopped").into_owned(),
     };
     rows.push((t("cli.doctor.app").into_owned(), app_line));
-    print_rows(&rows);
+    print_rows(&rows)?;
 
-    println!();
+    writeln!(stdout().lock())?;
     if cfg!(target_os = "macos") {
         let this = t("cli.doctor.this_process");
         let column =
@@ -149,26 +150,27 @@ fn print_report(r: &Value) {
             let app = app["permissions"].get(key).map_or_else(|| "-".to_owned(), |v| yes_no(v).into_owned());
             rows.push((t(&format!("cli.doctor.perm.{key}")).into_owned(), format!("{:<column$}{app}", yes_no(&r["permissions"][key]))));
         }
-        print_rows(&rows);
+        print_rows(&rows)?;
         for hint in hints(r) {
-            println!();
-            println!("{hint}");
+            writeln!(stdout().lock())?;
+            writeln!(stdout().lock(), "{hint}")?;
         }
     } else {
         if r["permissions"]["interactive_session"] == false {
-            println!("{}", t("capture.error.noninteractive"));
+            writeln!(stdout().lock(), "{}", t("capture.error.noninteractive"))?;
         } else {
-            println!("{}", t("cli.doctor.no_permissions"));
+            writeln!(stdout().lock(), "{}", t("cli.doctor.no_permissions"))?;
         }
         #[cfg(windows)]
         if r["on_path"].is_null() {
             if r["portable"] == false {
-                println!("\n{}", t("cli.doctor.hint.windows_install"));
+                writeln!(stdout().lock(), "\n{}", t("cli.doctor.hint.windows_install"))?;
             }
         } else if installed_cli().is_none() {
-            println!("\n{}", t("cli.doctor.hint.windows_shadowed"));
+            writeln!(stdout().lock(), "\n{}", t("cli.doctor.hint.windows_shadowed"))?;
         }
     }
+    Ok(())
 }
 
 /// "macos 27.0.1, aarch64": the parts that are known.
@@ -178,12 +180,13 @@ fn platform(r: &Value) -> String {
 }
 
 /// Label and value columns, the labels padded to the longest one.
-fn print_rows(rows: &[(String, String)]) {
+fn print_rows(rows: &[(String, String)]) -> Result<()> {
     let width = rows.iter().map(|(label, _)| label.chars().count()).max().unwrap_or(0) + 2;
     for (label, value) in rows {
         let pad = width - label.chars().count();
-        println!("{label}{:pad$}{value}", "");
+        writeln!(stdout().lock(), "{label}{:pad$}{value}", "")?;
     }
+    Ok(())
 }
 
 /// What to do about the problems the report shows (macOS only: elsewhere there are no permissions to miss).
@@ -295,7 +298,7 @@ pub fn install_cli(dir: Option<&Path>) -> Result<PathBuf> {
     }
     let on_path = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == dir));
     if !on_path {
-        eprintln!("{}", tf("cli.install.not_on_path", &[("dir", &dir.display().to_string())]));
+        let _ = writeln!(std::io::stderr().lock(), "{}", tf("cli.install.not_on_path", &[("dir", &dir.display().to_string())]));
     }
     Ok(target)
 }
@@ -379,21 +382,27 @@ fn sh_quote(path: &Path) -> String {
 fn write_script(dir: &Path, target: &Path, script: &str) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(".snapoleon.install");
-    std::fs::write(&tmp, script)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
     // Renaming over the old file also replaces a symlink (a Homebrew `binary` link) instead of writing through it.
-    std::fs::rename(&tmp, target)?;
-    Ok(())
+    paths::write_atomic(target, |mut file| {
+        file.write_all(script.as_bytes())?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    })
 }
 
 /// The same through `osascript`'s administrator prompt, for `/usr/local/bin`, which belongs to root on a fresh Mac.
 #[cfg(unix)]
 fn write_script_as_admin(dir: &Path, target: &Path, script: &str) -> Result<()> {
-    let tmp = std::env::temp_dir().join(format!("snapoleon-install-{}", std::process::id()));
-    std::fs::write(&tmp, script)?;
+    let tmp = std::env::temp_dir().join(format!("snapoleon-install-{}", snap_core::CaptureId::new()));
+    let mut file = std::fs::File::create_new(&tmp)?;
+    if let Err(e) = file.write_all(script.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    drop(file);
+    // macOS install stages the replacement. Leave the old command usable if installation fails.
     let shell = format!(
-        "mkdir -p {dir} && rm -f {target} && install -m 0755 {tmp} {target}",
+        "/bin/mkdir -p {dir} && /usr/bin/install -S -m 0755 {tmp} {target}",
         dir = sh_quote(dir),
         target = sh_quote(target),
         tmp = sh_quote(&tmp)

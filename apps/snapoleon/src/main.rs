@@ -23,7 +23,10 @@ mod views;
 #[cfg(windows)]
 mod windows_start;
 
-use std::process::ExitCode;
+use std::{
+    io::{Write, stderr, stdout},
+    process::ExitCode,
+};
 
 use snap_core::{APP_ID, Settings, i18n, policy::Policy};
 use snap_engine::{
@@ -65,14 +68,19 @@ fn run_headless(cli: Cli) -> ExitCode {
 
 fn run_gui(request: Option<snap_core::ipc::Request>, background: bool, mut settings: Settings) -> ExitCode {
     let dev = dev::Dev::from_env();
+    if let Some(dev) = &dev {
+        dev::apply_overrides(&mut settings, dev);
+        i18n::set_language(&settings.general.language);
+    }
     // Reject malformed previews before any IPC or LaunchServices dispatch.
-    #[cfg(target_os = "macos")]
     let preview = if dev::offscreen() {
-        let Some(output) = dev.as_ref().and_then(dev::Dev::preview_output) else {
-            eprintln!("{}", snap_core::t("app.dev.preview_usage"));
-            return ExitCode::from(2);
-        };
-        Some(output)
+        match dev::preview_output(dev.as_ref()) {
+            Ok(output) => Some(output),
+            Err(message) => {
+                let _ = writeln!(stderr().lock(), "{message}");
+                return ExitCode::from(2);
+            }
+        }
     } else {
         None
     };
@@ -106,26 +114,26 @@ fn run_gui(request: Option<snap_core::ipc::Request>, background: bool, mut setti
     init_logging(logging::Sink::Application);
 
     let policy = Policy::load();
-    if let Some(dev) = &dev {
-        dev::apply_overrides(&mut settings, dev);
-        i18n::set_language(&settings.general.language);
-    }
     theme::apply(&settings.general, dev.as_ref().and_then(|d| d.dark));
 
-    let engine = if dev::offscreen() { dev::preview_engine(settings) } else { Engine::new(settings) };
+    let engine = if preview.is_some() { dev::preview_engine(settings) } else { Engine::new(settings) };
     let mut config = ShellConfig::new(APP_ID);
     config.accessory = true;
     config.theme_init = Box::new(theme::init);
     let app = App::new(Startup { engine, policy, request, background, dev });
-    #[cfg(target_os = "macos")]
     if let Some((path, delay)) = preview {
         return match dev::preview(config, app, &path, delay) {
             Ok(()) => {
-                println!("{}", path.display());
+                // A disconnected SSH client must not turn a completed preview into a crash.
+                let _ = writeln!(stdout().lock(), "{}", path.display());
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{}", notices::error_text(&e));
+                let _ = writeln!(
+                    stderr().lock(),
+                    "{}",
+                    snap_core::tf("app.dev.preview_failed", &[("path", &path.display().to_string()), ("error", &notices::error_text(&e))])
+                );
                 ExitCode::FAILURE
             }
         };

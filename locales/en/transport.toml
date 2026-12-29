@@ -6,7 +6,7 @@ Use inspect_window for accessible controls and watch_window with a condition and
 Use output="metadata" to skip the image, output="text" for OCR, or output="changes" with since_id for changes. Set live=true on capture_window to opt into live capture. watch_window defaults to live=true. \
 Use privacy.masks for known sensitive areas. Optional privacy.auto can miss text. Use save_to to save a full-resolution image. \
 Pass a capture_id as id to get_capture with an optional region or to pin_capture to keep a frame. Compare frames with diff_captures using before_id and after_id. \
-For multilingual OCR on a Mac with Sokol, engine="sokol" requests local recognition. Use line=true only for a single cropped row. Use ocr_image and decode_codes for text and barcodes, search_history for earlier screenshots, and profile for the previous response's size and delivery times. \
+On Windows and macOS builds with Sokol, engine="sokol" requests local multilingual OCR. Use line=true only for a single cropped row. Use ocr_image and decode_codes for text and barcodes, search_history for earlier screenshots, and profile for the previous response's size and delivery times. \
 If capture lacks permission, call permissions. On macOS the Snapoleon app needs Screen Recording.\
 """
 parse = "Could not parse JSON: {error}"

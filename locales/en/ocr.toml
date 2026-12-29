@@ -14,9 +14,9 @@ ocrs_ready = "Models downloaded"
 ocrs_download = "Models (about 12 MB) are downloaded on first use"
 
 [ocr.error]
-prepare_unsupported = "OCR preparation requires macOS."
+prepare_unsupported = "This engine cannot be prepared in advance on this platform."
 engine = "Choose auto, native or sokol for OCR."
-sokol_disabled = "Sokol OCR needs a macOS build with the sokol feature enabled."
+sokol_disabled = "Sokol OCR requires a Windows or macOS build with the sokol feature enabled."
 sokol_line = "Single-line mode requires Sokol OCR. Choose sokol or auto."
 sokol = "Sokol OCR failed. {details}"
 unused_options = "Use engine and line with text output or a watch condition that reads text."
@@ -27,4 +27,7 @@ too_large = "The image is too large for the OCR engine (limit {max} px per side)
 
 [ocr.warmup]
 label = "Preparing text recognition…"
+hint = "The local model is loading for the first time in this session."
+
+[macos.ocr.warmup]
 hint = "The first time after an install or update this takes up to half a minute."

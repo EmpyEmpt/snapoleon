@@ -2,6 +2,22 @@
 
 All notable changes to Snapoleon. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.6.0] - 2026-12-29
+
+### Windows OCR
+
+- Read 16 languages offline on CPU with [Sokol OCR](https://github.com/EmpyEmpt/snapoleon/blob/v0.6.0/docs/SOKOL.md). Select **Sokol OCR** or **Sokol + Windows** in **Settings → Text and AI**, or use `snapoleon ocr panel.png --engine sokol`. Video search follows your selection. Existing preferences and automatic redaction keep their regular reader.
+- Both Windows readers correct dark fringes around small GDI text. Windows native OCR also recovers split terminal rows and punctuation, and handles accented vowels better when combining language packs. Review commands and mixed-script paths before using them.
+
+### Saved frames and files
+
+- Adding masks to a saved MCP observation preserves its OCR engine and previous masks. A masked search reads the new pixels, keeps a usable capture ID and rejects incompatible comparisons.
+- Image, project and settings saves use private temporary files. Exporting an image leaves existing `.part` files alone.
+- Pipeline JSON stays parseable when a step reads text or decodes a QR code. Closed output pipes report an I/O error without a panic.
+- Explicit PNG previews now render offscreen on Windows and Linux as well as macOS. Invalid inputs and failed writes return an error status.
+
+Reconnect MCP clients after upgrading. Windows installers are unsigned. The Mac app has an ad hoc signature.
+
 ## [0.5.0] - 2026-12-29
 
 ### Screen access for agents

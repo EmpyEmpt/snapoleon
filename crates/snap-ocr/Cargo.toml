@@ -9,7 +9,7 @@ license.workspace = true
 default = ["ocrs", "sokol"]
 # Pure-Rust fallback engine, the last resort where no native engine exists; models are downloaded on first use.
 ocrs = ["dep:ocrs", "dep:rten", "dep:ureq"]
-# Only macOS links the reader. Both model weights and inference stay local.
+# Windows and macOS embed the reader. Both model weights and inference stay local.
 sokol = ["dep:sokol-ocr"]
 
 [dependencies]
@@ -27,6 +27,7 @@ rten = { version = "0.26", optional = true }
 ureq = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+sokol-gdi = { git = "https://github.com/EmpyEmpt/sokol-ocr.git", rev = "86ea4f743a6d36a94c3e11a00c846a09a1d3678c" }
 windows = { version = "0.62", features = [
     "Foundation",
     "Foundation_Collections",
@@ -34,11 +35,14 @@ windows = { version = "0.62", features = [
     "Graphics_Imaging",
     "Media_Ocr",
     "Storage_Streams",
+    "Win32_Globalization",
     "Win32_System_WinRT",
 ] }
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+sokol-ocr = { git = "https://github.com/EmpyEmpt/sokol-ocr.git", rev = "86ea4f743a6d36a94c3e11a00c846a09a1d3678c", optional = true, default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
-sokol-ocr = { git = "https://github.com/EmpyEmpt/sokol-ocr.git", rev = "2e384b4afdcd989942638666651e3ac93007b297", optional = true, default-features = false }
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-vision = "0.3"

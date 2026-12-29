@@ -417,16 +417,16 @@ fn inspect_window() -> Value {
 }
 
 fn delivery_profile() -> Value {
-    if cfg!(target_os = "macos") {
-        object(
-            json!({
-                "prepare_ocr": { "type": "string", "enum": crate::OCR_ENGINES, "description": t("agent_tools.arg.prepare_ocr") },
-            }),
-            &[],
-        )
-    } else {
-        empty()
+    let engines = crate::mcp::preparation_engines();
+    if engines.is_empty() {
+        return empty();
     }
+    object(
+        json!({
+            "prepare_ocr": { "type": "string", "enum": engines, "description": t("agent_tools.arg.prepare_ocr") },
+        }),
+        &[],
+    )
 }
 
 fn get_capture() -> Value {

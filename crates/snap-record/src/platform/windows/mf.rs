@@ -188,7 +188,8 @@ fn hardware_encoder_works(w: u32, h: u32, fps: u32, bitrate: u32) -> bool {
     if let Some((_, ok)) = CACHE.lock().iter().find(|(k, _)| *k == (w, h)) {
         return *ok;
     }
-    let path = std::env::temp_dir().join(format!("snap-record-probe-{}-{w}x{h}.mp4", std::process::id()));
+    // Two encoders can probe the same size before either has populated the cache.
+    let path = std::env::temp_dir().join(format!("snap-record-probe-{}.mp4", snap_core::CaptureId::new()));
     let result = (|| -> Result<()> {
         let writer = Mp4Writer::create(&path, w, h, fps, bitrate, true, false)?;
         let frame = Frame::black(w, h);

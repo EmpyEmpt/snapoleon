@@ -36,7 +36,7 @@ history).
 | `snap-capture` | monitors/windows/elements, screen/window/region capture, HDR tone-map, frozen snapshots |
 | `snap-image` | pure image ops: readable downscale, pixelate/blur/solid, beautify, combine, stitch, diff, encode/decode, target-size export, color formats |
 | `snap-annotate` | non-destructive annotation document, tiny-skia rasterizer, hit-testing, undo, `.snap` project files |
-| `snap-ocr` | OCR (Windows.Media.Ocr, Apple Vision, Sokol OCR on macOS, Tesseract, `ocrs`), tables/markdown, QR/barcode decode + QR encode |
+| `snap-ocr` | OCR (Windows.Media.Ocr, Apple Vision, Sokol OCR on Windows and macOS, Tesseract, `ocrs`), tables/markdown, QR/barcode decode + QR encode |
 | `snap-redact` | PII/secret detection with checksums, mapping to word boxes |
 | `snap-upload` | destinations, OAuth, ShareX `.sxcu` import, shorteners, link formatting, team-server client |
 | `snap-history` | SQLite+FTS5 library, thumbnails, retention |
@@ -276,9 +276,12 @@ pub mod codes {
 
 ### Recognition policy
 
-The [macOS bundle](MACOS.md#sokol-ocr) links a pinned revision of [Sokol OCR](SOKOL.md)
-through `snap-ocr`'s macOS-only adapter. The dependency supplies native Core ML and Metal bindings,
-a CPU implementation and embedded model weights. Share the initialized model across the process.
+Windows and macOS link the same pinned revision of [Sokol OCR](SOKOL.md) via the shared
+[adapter](../crates/snap-ocr/src/platform/sokol.rs). Windows uses the embedded CPU model.
+Before recognition, both Windows readers compensate for black-matted GDI text edges on light
+backgrounds in a private copy. The original capture and coordinates stay unchanged.
+The [macOS bundle](MACOS.md#sokol-ocr) adds Core ML script readers and supports acceleration.
+Share the initialized model across the process.
 Keep pixels and line history scoped to each `OcrSession`.
 
 `OcrBackend::Default` honors `OcrSettings.sokol_mode` when compiled with Sokol. The saved
@@ -290,10 +293,15 @@ preferences. Explicit Sokol requests on such builds return an unsupported error.
   Tesseract, then optional `ocrs` with models downloaded on first use. Linux has no native OCR.
 - `SokolMode::Only` and `OcrBackend::Sokol` require the configured local model. A single-line hint
   selects Sokol when the request omits an engine. Validate options before acquiring pixels.
+- Windows Auto checks the saved languages or the preferred Windows UI languages. With full
+  coverage, keep a nonempty Sokol result if at least half the lines pass both confidence
+  checks. Otherwise try Windows.Media.Ocr, keeping the Sokol result on error or empty text.
+  With unsupported preferences, try Windows first and Sokol only on error or empty text.
+  Each result uses one reader. Explicit Sokol and native requests never switch.
 - `SokolMode::Auto` and `OcrBackend::Auto` on macOS try Sokol when it supports all preferred
   languages. Vision handles unsupported preferences, empty reads, errors and uncertain frames
   when ready. During Vision startup a nonempty uncertain result has `provisional = true`. Do
-  not cache it or use it to settle a watch. See the [adapter](../crates/snap-ocr/src/platform/macos/sokol.rs).
+  not cache it or use it to settle a watch.
   `OcrResult.engine` names the recognizer that supplied the text.
 - Automatic redaction calls `recognize_private` with the saved regular engine and languages. Apply
   privacy masks before OCR for the requested output. Sokol word boxes are estimates.
@@ -303,7 +311,7 @@ preferences. Explicit Sokol requests on such builds return an unsupported error.
 Keep one session per watch and at most one OCR reference per live stream. Changing settings or
 recognition options invalidates Sokol's stored lines. A new crop needs a separate reference.
 Coordinates are in input pixels. Apply an OCR crop's offset once when returning boxes for a larger
-source. After Vision answers an automatic request, Sokol may retain its previous frame for change
+source. After native OCR answers an automatic request, Sokol may retain its previous frame for change
 detection. `stats()` reports work only when Sokol supplied the current result. See the [MCP fields](MCP.md#read-an-ocr-profile).
 
 ## snap-redact

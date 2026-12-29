@@ -54,16 +54,16 @@ pub struct OcrOptions {
 
 /// Whether Sokol is compiled into this binary. Does not initialize the model.
 pub const fn sokol_compiled() -> bool {
-    cfg!(all(target_os = "macos", feature = "sokol"))
+    cfg!(all(any(windows, target_os = "macos"), feature = "sokol"))
 }
 
 /// Script coverage selected for this process. No model is downloaded or opened.
 pub fn sokol_languages() -> &'static [&'static str] {
-    #[cfg(all(target_os = "macos", feature = "sokol"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "sokol"))]
     {
         crate::platform::sokol::languages()
     }
-    #[cfg(not(all(target_os = "macos", feature = "sokol")))]
+    #[cfg(not(all(any(windows, target_os = "macos"), feature = "sokol")))]
     {
         &[]
     }
@@ -73,11 +73,11 @@ pub fn sokol_languages() -> &'static [&'static str] {
 /// preferences use the system language list, as they do during recognition.
 /// Does not load the neural network.
 pub fn sokol_supports_languages(langs: &[String]) -> bool {
-    #[cfg(all(target_os = "macos", feature = "sokol"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "sokol"))]
     {
         crate::platform::sokol::supported(langs)
     }
-    #[cfg(not(all(target_os = "macos", feature = "sokol")))]
+    #[cfg(not(all(any(windows, target_os = "macos"), feature = "sokol")))]
     {
         let _ = langs;
         false
@@ -86,11 +86,11 @@ pub fn sokol_supports_languages(langs: &[String]) -> bool {
 
 /// Training step of the embedded model, independent of lazy device startup.
 pub fn sokol_model_step() -> Option<&'static str> {
-    #[cfg(all(target_os = "macos", feature = "sokol"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "sokol"))]
     {
         Some(sokol_ocr::MODEL_STEP)
     }
-    #[cfg(not(all(target_os = "macos", feature = "sokol")))]
+    #[cfg(not(all(any(windows, target_os = "macos"), feature = "sokol")))]
     {
         None
     }
@@ -98,11 +98,11 @@ pub fn sokol_model_step() -> Option<&'static str> {
 
 /// Currently active Sokol backend, if initialized. Never starts or waits for model loading.
 pub fn sokol_device() -> Option<&'static str> {
-    #[cfg(all(target_os = "macos", feature = "sokol"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "sokol"))]
     {
         crate::platform::sokol::device()
     }
-    #[cfg(not(all(target_os = "macos", feature = "sokol")))]
+    #[cfg(not(all(any(windows, target_os = "macos"), feature = "sokol")))]
     {
         None
     }
@@ -149,7 +149,7 @@ pub struct OcrUpdateStats {
 /// Only the model is shared across sessions. A settings or options change invalidates all cached lines.
 #[derive(Default)]
 pub struct OcrSession {
-    #[cfg(all(target_os = "macos", feature = "sokol"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "sokol"))]
     pub(crate) state: Option<crate::platform::sokol::State>,
     pub(crate) stats: Option<OcrUpdateStats>,
     pub(crate) live: bool,
@@ -173,7 +173,7 @@ impl OcrSession {
         if self.live != live {
             *self = Self { live, ..Self::default() };
         }
-        #[cfg(all(target_os = "macos", feature = "sokol"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "sokol"))]
         if self.state.as_ref().is_some_and(|state| !state.matches(s, options)) {
             self.state = None;
         }
@@ -186,13 +186,13 @@ impl OcrSession {
     }
 
     /// An uncertain Sokol frame can still be reused for change detection after
-    /// Vision answered the request. The next frame is evaluated for confidence anew.
+    /// the system reader answered the request. The next frame is evaluated for confidence anew.
     pub fn has_history(&self) -> bool {
-        #[cfg(all(target_os = "macos", feature = "sokol"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "sokol"))]
         {
             self.state.as_ref().is_some_and(crate::platform::sokol::State::has_history)
         }
-        #[cfg(not(all(target_os = "macos", feature = "sokol")))]
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "sokol")))]
         {
             false
         }

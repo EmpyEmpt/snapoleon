@@ -39,7 +39,6 @@ pub struct Proxy<E: Send + 'static> {
 
 enum Destination<E: Send + 'static> {
     Native(EventLoopProxy<Msg<E>>),
-    #[cfg(target_os = "macos")]
     Preview(std::sync::mpsc::Sender<E>),
 }
 
@@ -47,7 +46,6 @@ impl<E: Send + 'static> Clone for Proxy<E> {
     fn clone(&self) -> Self {
         match &self.inner {
             Destination::Native(proxy) => Self::new(proxy.clone()),
-            #[cfg(target_os = "macos")]
             Destination::Preview(tx) => Self::preview(tx.clone()),
         }
     }
@@ -58,7 +56,6 @@ impl<E: Send + 'static> Proxy<E> {
         Self { inner: Destination::Native(inner) }
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn preview(tx: std::sync::mpsc::Sender<E>) -> Self {
         Self { inner: Destination::Preview(tx) }
     }
@@ -70,7 +67,6 @@ impl<E: Send + 'static> Proxy<E> {
             Destination::Native(proxy) => {
                 let _ = proxy.send_event(Msg::User(e));
             }
-            #[cfg(target_os = "macos")]
             Destination::Preview(tx) => {
                 let _ = tx.send(e);
             }
@@ -88,7 +84,6 @@ impl<E: Send + 'static> Proxy<E> {
     pub(crate) fn event_loop(&self) -> Option<&EventLoopProxy<Msg<E>>> {
         match &self.inner {
             Destination::Native(proxy) => Some(proxy),
-            #[cfg(target_os = "macos")]
             Destination::Preview(_) => None,
         }
     }

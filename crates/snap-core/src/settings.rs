@@ -124,16 +124,20 @@ impl Settings {
             std::fs::create_dir_all(dir)?;
         }
         let text = toml::to_string_pretty(self).map_err(|e| crate::Error::invalid(e.to_string()))?;
-        let tmp = path.with_extension("toml.tmp");
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        if path.exists() {
-            std::fs::copy(path, path.with_extension("toml.bak"))?;
-        }
-        std::fs::rename(tmp, path)?;
-        Ok(())
+        crate::paths::write_atomic(path, |mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            if path.exists() {
+                crate::paths::write_atomic(&path.with_extension("toml.bak"), |mut backup| {
+                    let mut original = std::fs::File::open(path)?;
+                    backup.set_permissions(original.metadata()?.permissions())?;
+                    std::io::copy(&mut original, &mut backup)?;
+                    backup.sync_all()?;
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })
     }
 
     pub fn pipeline(&self, id: &str) -> Option<&Pipeline> {

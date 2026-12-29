@@ -53,6 +53,9 @@ const LANGUAGES: [(&str, &str); 13] = [
 /// A language code the OCR engine reports ("th-TH", "yue-Hans") as "Thai (th-TH)", or the bare code when the
 /// language has no name in the locale files.
 fn language_label(code: &str) -> String {
+    if let Some((_, name)) = LANGUAGES.iter().find(|(tag, _)| *tag == code) {
+        return format!("{name} ({code})");
+    }
     let primary = code.split(['-', '_']).next().unwrap_or(code).to_ascii_lowercase();
     let key = format!("settings.text_ai.lang.{primary}");
     let name = snap_core::t(&key);
@@ -146,10 +149,13 @@ fn ocr(ui: &mut Ui, rc: &mut Rows, st: &mut State, cx: &mut ViewCx, o: &mut OcrS
     let tesseract_langs: Vec<String> = rc.env.probe.as_ref().map(|p| p.ocr_tesseract_langs.clone()).unwrap_or_default();
     let mut languages: Vec<(String, String)> =
         LANGUAGES.iter().map(|(code, name)| ((*code).to_owned(), format!("{name} ({code})"))).collect();
-    let extra = rc.env.probe.iter().flat_map(|p| p.ocr_native_langs.iter()).chain(o.languages.iter());
+    // Sokol can read languages without a matching system OCR language pack installed.
+    let sokol = if o.sokol_mode == SokolMode::Auto { snap_ocr::sokol_languages() } else { &[] };
+    let extra = rc.env.probe.iter().flat_map(|p| p.ocr_native_langs.iter()).chain(o.languages.iter()).map(String::as_str);
+    let extra = sokol.iter().copied().chain(extra);
     for code in extra {
         if !languages.iter().any(|(chip, _)| chip_covers(chip, code)) {
-            languages.push((code.clone(), language_label(code)));
+            languages.push((code.to_owned(), language_label(code)));
         }
     }
 

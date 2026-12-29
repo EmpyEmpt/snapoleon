@@ -330,18 +330,16 @@ impl Surface for Target {
 }
 
 /// Only offscreen previews use this renderer. It has no display handle, window or present operation.
-#[cfg(target_os = "macos")]
 pub(crate) struct PreviewRenderer {
     gpu: Gpu,
     renderer: egui_wgpu::Renderer,
     capture: egui_wgpu::capture::CaptureState,
 }
 
-#[cfg(target_os = "macos")]
 impl PreviewRenderer {
     pub fn new(width: u32, height: u32) -> Result<Self> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::METAL;
+        desc.backends = backends();
         let gpu = Gpu::with_instance(wgpu::Instance::new(desc), None)?;
         let edge = gpu.device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width.max(height) > edge || u64::from(width) * u64::from(height) > 32_000_000 {

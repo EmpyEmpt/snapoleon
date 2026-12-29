@@ -20,7 +20,7 @@ const CUT_SEARCH: u32 = 400;
 /// Median word-box height (px) under which a x2 pass is tried.
 const SMALL_TEXT: f32 = 14.0;
 /// Upscaling is skipped beyond this width (engines cap image size).
-const MAX_UPSCALE_WIDTH: u32 = 4500;
+pub(crate) const MAX_UPSCALE_WIDTH: u32 = 4500;
 
 pub(crate) type Backend<'a> = &'a dyn Fn(&RgbaImage) -> Result<OcrResult>;
 
@@ -164,7 +164,7 @@ fn with_upscale(img: &RgbaImage, backend: Backend) -> Result<OcrResult> {
 
 /// True when some line has small text (median word-box height under
 /// [`SMALL_TEXT`]); with nothing found, only small crops are retried.
-fn wants_upscale(first: &OcrResult, img: &RgbaImage) -> bool {
+pub(crate) fn wants_upscale(first: &OcrResult, img: &RgbaImage) -> bool {
     if first.lines.is_empty() {
         return img.height() <= 600;
     }
@@ -226,8 +226,11 @@ fn word_weight(w: &str) -> f32 {
 /// an engine emits when reading text in a script it was not built for.
 fn consonant_run(w: &str) -> usize {
     let (mut run, mut best) = (0, 0);
-    for c in w.chars().flat_map(char::to_lowercase) {
-        if c.is_alphabetic() && !"aeiouyаеёиоуыэюяъь".contains(c) {
+    // Score accented vowels by their base letter. Counting e.g. ü as a
+    // consonant can make an intact word lose to a digit substitution.
+    let letters = icu_normalizer::DecomposingNormalizer::new_nfd().normalize_iter(w.chars());
+    for c in letters.flat_map(char::to_lowercase) {
+        if c.is_alphabetic() && !"aeiouyæœøıаеёиоуыэюяъьіїє".contains(c) {
             run += 1;
             best = best.max(run);
         } else {
@@ -264,8 +267,9 @@ pub(crate) fn merge(results: Vec<OcrResult>) -> OcrResult {
                 } else {
                     (merged.lines[i].clone(), line)
                 };
-                used |= keep.rect != merged.lines[i].rect || keep.text != merged.lines[i].text;
-                merged.lines[i] = patch_words(keep, &other);
+                let patched = patch_words(keep, &other);
+                used |= patched != merged.lines[i];
+                merged.lines[i] = patched;
             } else if hits.iter().all(|&i| line_score(&line.text) > line_score(&merged.lines[i].text)) {
                 merged.lines[hits[0]] = line;
                 for &i in hits[1..].iter().rev() {
@@ -309,6 +313,7 @@ fn patch_words(mut line: crate::OcrLine, other: &crate::OcrLine) -> crate::OcrLi
     }
     if changed {
         line.text = line.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        line.rect = line.words.iter().map(|w| w.rect).reduce(RectF::union).unwrap_or(line.rect);
     }
     line
 }

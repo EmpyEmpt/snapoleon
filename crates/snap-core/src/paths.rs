@@ -107,6 +107,16 @@ pub fn logs_dir() -> PathBuf {
     data_dir().join("logs")
 }
 
+/// Replace a file only after the writer succeeds. The parent directory must already exist.
+pub fn write_atomic(path: &Path, write: impl FnOnce(std::fs::File) -> crate::Result<()>) -> crate::Result<()> {
+    // A fixed .part or .tmp sibling might belong to the user or another writer. Only clean up a file we created.
+    let tmp = path.with_file_name(format!(".snapoleon-{:016x}.tmp", rand::random::<u64>()));
+    let file = std::fs::File::create_new(&tmp)?;
+    write(file).and_then(|()| std::fs::rename(&tmp, path).map_err(crate::Error::from)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 /// Resolve the configured save dir (empty = default).
 pub fn save_dir(configured: &str) -> PathBuf {
     if configured.trim().is_empty() { default_save_dir() } else { PathBuf::from(shellexpand_home(configured)) }

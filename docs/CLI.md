@@ -94,7 +94,8 @@ targeted commands work without this flag. See `snapoleon record --help` for opti
 
 ## Choosing an OCR engine
 
-Snapoleon 0.5.0 for macOS includes [Sokol OCR](SOKOL.md). Check `ocr.sokol_compiled` and
+The Windows app (0.6.0 or later) and Mac app include [Sokol OCR](SOKOL.md).
+Check `ocr.sokol_compiled` and
 `ocr.sokol_languages` in `snapoleon doctor --json` for the installed build and its configured
 languages. This check skips model loading. Read `engine` in the OCR result to verify a particular call.
 
@@ -112,20 +113,21 @@ snapoleon ocr - --line --profile < status-line.png
 | Omit `--engine` | Use the saved **Recognition engine**. A fresh profile uses **Automatic**, which tries system OCR where available, then Tesseract and finally OCRs on failure. |
 | `--engine sokol` | Require the local Sokol reader regardless of the language list. A blank read stays empty. An unavailable or failed engine returns an error. |
 | `--engine native` | Require system OCR, Apple Vision on macOS or Windows.Media.Ocr on Windows. Linux has no native backend. |
-| `--engine auto` | On a Mac, use Sokol for covered language preferences. Vision handles unsupported languages, failures, empty reads and uncertain text once ready. Windows uses system OCR and Linux uses local Tesseract. |
+| `--engine auto` | Try Sokol for covered language preferences on Windows and macOS. System OCR handles unsupported languages, failures, empty reads and uncertain pages. On Linux, use local Tesseract. |
 
-The override lasts for one request. On macOS, `--engine auto` corresponds to **Sokol + Vision**.
-It checks the **entire** selected language list, or the macOS preferred languages if the selection
-is empty. An unsupported preference sends the whole request to Vision. On Windows and Linux,
-explicit `sokol` requests fail. On Linux, install Tesseract and the required language data for
-`--engine auto`. The saved **Automatic** setting can download OCRs models on first use.
-Recognition runs locally.
+The override lasts for one request. `--engine auto` corresponds to **Sokol + Windows** or
+**Sokol + Vision**. Snapoleon checks all selected languages, using the OS language preferences
+when the list is empty. On Windows, Auto can keep Sokol text if Windows OCR fails or finds
+nothing. It can also try Sokol if Windows has no usable reader for the requested languages.
+On builds without Sokol, explicit `sokol` requests fail. Auto uses the system engine on Windows
+and macOS or Tesseract on Linux. Only the saved **Automatic** chain can download OCRs models
+on first use. Recognition runs locally.
 
-Read `engine` to distinguish `sokol`, `sokol+local-packs` and `vision`. Sokol reports the
+Read `engine` to distinguish `sokol`, `sokol+local-packs`, `windows` and `vision`. Sokol reports the
 detected page `language`, including `mul` for mixed text and `und` where evidence is weak.
 Each line can include `language`, `script` and `language_confidence`. In Auto mode, a nonempty
 uncertain result can have `provisional: true` while Vision is cold. For a definitive native
-read, use `--engine native`. An explicit Sokol request never starts Vision for recognition.
+read, use `--engine native`. Explicit Sokol recognition uses only Sokol.
 
 Use `--region x,y,w,h` for one rectangle inside the source image. Both line and word boxes keep the original image origin.
 Use `--literal` to skip Sokol contextual corrections and inline splitting or Vision language correction.
@@ -312,7 +314,7 @@ retention and cancellation. The tools observe the desktop without sending clicks
 | `ocr_image` | Read a `path` or `capture_id` as `text`, `code`, `markdown_table`, `tsv`, `lines` or `words`. |
 | `decode_codes` | Read QR codes and barcodes from a `path` or `capture_id`. |
 | `search_history` | Search the library by `query` with `limit` from 1 to 50 (default 10). |
-| `profile` | Inspect the previous reply's serialized size and delivery times. On macOS, [prepare OCR](MCP.md#prepare-a-macos-reader) and check model readiness. |
+| `profile` | Inspect the previous reply's serialized size and delivery times. On Windows and macOS, [prepare OCR](MCP.md#prepare-a-local-reader) and check model readiness. |
 
 For a screenshot, choose `output` of `image`, `metadata` or `text` (OCR). PNG previews default to a
 maximum long side of 1568 px. Set `max_side` from 64 to 4096 to change that limit. Use `save_to`

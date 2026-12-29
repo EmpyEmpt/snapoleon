@@ -1,8 +1,11 @@
 //! Windows.Media.Ocr through the `windows` crate.
 
+mod rows;
+
 use std::sync::Once;
 
 use anyhow::anyhow;
+use image::imageops::{self, FilterType};
 use snap_core::{Error, RectF, Result, RgbaImage, t, tf};
 use windows::{
     Globalization::Language,
@@ -17,6 +20,10 @@ use crate::{OcrLine, OcrResult, OcrWord};
 /// Engines tried per call when several languages are configured.
 const MAX_ENGINES: usize = 3;
 
+// The doubled bitmap and each of WinRT's transfer buffers use four
+// bytes per pixel. Bound each allocation to 64 MiB on the retry.
+const MAX_RETRY_PIXELS: u64 = 4 * 1024 * 1024;
+
 fn win(e: windows::core::Error) -> Error {
     Error::Other(anyhow!("Windows.Media.Ocr: {e}"))
 }
@@ -27,6 +34,29 @@ fn tag(l: &Language) -> String {
 
 fn available() -> Result<Vec<Language>> {
     Ok(OcrEngine::AvailableRecognizerLanguages().map_err(win)?.into_iter().collect())
+}
+
+/// Auto also checks this from Settings. User preferences are independent
+/// of installed OCR packs and need neither a WinRT apartment nor a worker.
+#[cfg(feature = "sokol")]
+pub(super) fn profile_languages() -> Vec<String> {
+    use windows::{
+        Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME},
+        core::PWSTR,
+    };
+
+    let (mut count, mut length) = (0, 0);
+    // SAFETY: a null buffer and zero capacity query the required UTF-16 length.
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut length) }.is_err() || length == 0 {
+        return Vec::new();
+    }
+    let mut buffer = vec![0u16; length as usize];
+    let ptr = PWSTR(buffer.as_mut_ptr());
+    // SAFETY: the buffer stays alive and writable for exactly 'length' code units.
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, Some(ptr), &mut length) }.is_err() {
+        return Vec::new();
+    }
+    buffer.split(|&c| c == 0).take(count as usize).map(String::from_utf16_lossy).collect()
 }
 
 pub(crate) fn languages() -> Vec<String> {
@@ -93,10 +123,31 @@ fn recognize_on_thread(img: &RgbaImage, wanted: &[String]) -> Result<OcrResult> 
         return Err(Error::invalid(tf("ocr.error.too_large", &[("max", &max.to_string())])));
     }
     let engines = pick_engines(wanted)?;
-    let bitmap = to_bitmap(img)?;
-
-    let results = engines.iter().map(|e| run(e, &bitmap)).collect::<Result<Vec<_>>>()?;
-    Ok(crate::run::merge(results))
+    let repaired = sokol_gdi::repair(img.as_raw(), img.width(), img.width() as usize * 4)
+        .and_then(|rgba| RgbaImage::from_raw(img.width(), img.height(), rgba));
+    let img = repaired.as_ref().unwrap_or(img);
+    let read = |image: &RgbaImage| {
+        let bitmap = to_bitmap(image)?;
+        let results = engines.iter().map(|e| run(e, &bitmap)).collect::<Result<Vec<_>>>()?;
+        Ok::<_, Error>(crate::run::merge(results))
+    };
+    let mut result = read(img)?;
+    if img.width() <= crate::run::MAX_UPSCALE_WIDTH
+        && img.width().max(img.height()) <= max / 2
+        && u64::from(img.width()) * u64::from(img.height()) <= MAX_RETRY_PIXELS
+        && crate::run::wants_upscale(&result, img)
+    {
+        // Upscale the corrected pixels. Interpolation otherwise spreads
+        // the dark fringes into the spaces between adjacent strokes.
+        let big = imageops::resize(img, img.width() * 2, img.height() * 2, FilterType::CatmullRom);
+        if let Ok(mut retry) = read(&big) {
+            retry.scale(0.5);
+            rows::restore_punctuation(&mut result, &retry);
+            result = crate::run::merge(vec![result, retry]);
+        }
+    }
+    rows::assemble(&mut result.lines);
+    Ok(result)
 }
 
 /// Engines for the requested BCP-47 tags (exact tag, then same primary
@@ -167,21 +218,10 @@ fn run(engine: &OcrEngine, bitmap: &SoftwareBitmap) -> Result<OcrResult> {
                 confidence: 1.0,
             });
         }
-        let Some(rect) = words.iter().map(|w| w.rect).reduce(union) else { continue };
-        lines.push(OcrLine {
-            text: line.Text().map_err(win)?.to_string(),
-            rect,
-            words,
-            language: None,
-            script: None,
-            language_confidence: None,
-        });
+        let Some(rect) = words.iter().map(|w| w.rect).reduce(RectF::union) else { continue };
+        let text = line.Text().map_err(win)?.to_string();
+        lines.push(OcrLine { text, rect, words, language: None, script: None, language_confidence: None });
     }
     let language = engine.RecognizerLanguage().ok().map(|l| tag(&l));
     Ok(OcrResult { lines, language, engine: "windows".into(), provisional: false })
-}
-
-fn union(a: RectF, b: RectF) -> RectF {
-    let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
-    RectF::new(x0, y0, a.right().max(b.right()) - x0, a.bottom().max(b.bottom()) - y0)
 }

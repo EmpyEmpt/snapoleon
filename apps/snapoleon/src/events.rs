@@ -46,8 +46,6 @@ pub enum AppEvent {
     /// A capture, recording or imported file was added to (or changed in) the history. The app refreshes the tray's recent
     /// list and delivers [`HistoryChanged`] to every open window's `View::on_msg`.
     HistoryChanged,
-    /// Dev harness: the screenshot delay elapsed.
-    DevShot,
 }
 
 /// The message every open window gets in `View::on_msg` after [`AppEvent::HistoryChanged`]. The Library reloads on it.

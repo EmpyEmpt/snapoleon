@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the package-manager manifests with the real version, URLs and hashes.
+"""Validate a complete release checksum list and render manifests into a new directory.
 
 Replaces ${{ TOKEN }} placeholders in packaging/{winget,scoop,chocolatey,homebrew} and the
 Flatpak manifest, and patches the AUR PKGBUILD. Tokens:
@@ -12,9 +12,9 @@ Usage:
 """
 import argparse
 import datetime
+import hashlib
 import pathlib
 import re
-import shutil
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent
@@ -27,6 +27,10 @@ FILES = {
     "WINDOWS_X64_PORTABLE": "Snapoleon-{v}-windows-x64-portable.zip",
     "WINDOWS_ARM64_PORTABLE": "Snapoleon-{v}-windows-arm64-portable.zip",
     "MACOS_UNIVERSAL_DMG": "Snapoleon-{v}-macos-universal.dmg",
+    "LINUX_X86_64_APPIMAGE": "Snapoleon-{v}-linux-x86_64.AppImage",
+    "LINUX_AARCH64_APPIMAGE": "Snapoleon-{v}-linux-aarch64.AppImage",
+    "LINUX_X86_64_DEB": "Snapoleon-{v}-linux-x86_64.deb",
+    "LINUX_AARCH64_DEB": "Snapoleon-{v}-linux-aarch64.deb",
     "LINUX_X86_64_TARBALL": "Snapoleon-{v}-linux-x86_64.tar.gz",
     "LINUX_AARCH64_TARBALL": "Snapoleon-{v}-linux-aarch64.tar.gz",
 }
@@ -40,12 +44,24 @@ SOURCES = [
 ]
 
 
-def read_sums(path):
+def read_sums(path, expected):
     sums = {}
-    for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
-        parts = line.split(None, 1)
-        if len(parts) == 2:
-            sums[parts[1].strip().lstrip("*")] = parts[0]
+    invalid = {"0" * 64, hashlib.sha256(b"").hexdigest()}
+    for number, line in enumerate(pathlib.Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](.+)", line)
+        if not match:
+            raise ValueError(f"{path}:{number}: malformed SHA-256 entry")
+        digest, name = match.groups()
+        if name not in expected:
+            raise ValueError(f"Unexpected release file: {name}")
+        if name in sums:
+            raise ValueError(f"Duplicate checksum for {name}")
+        if digest.lower() in invalid:
+            raise ValueError(f"Placeholder checksum or empty package: {name}")
+        sums[name] = digest.lower()
+    missing = expected - sums.keys()
+    if missing:
+        raise ValueError("Missing checksums for " + ", ".join(sorted(missing)))
     return sums
 
 
@@ -54,24 +70,22 @@ def main():
     ap.add_argument("--version", required=True)
     ap.add_argument("--sums", required=True)
     ap.add_argument("--repo", default="EmpyEmpt/snapoleon")
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", type=pathlib.Path, required=True, help="New directory for rendered manifests")
     a = ap.parse_args()
 
     v = a.version.lstrip("v")
-    sums = read_sums(a.sums)
+    files = {key: pattern.format(v=v) for key, pattern in FILES.items()}
+    try:
+        sums = read_sums(a.sums, set(files.values()))
+    except (OSError, ValueError) as err:
+        ap.error(str(err))
     tokens = {
         "VERSION": v,
         "RELEASE_DATE": datetime.date.today().isoformat(),
         "BASE_URL": f"https://github.com/{a.repo}/releases/download/v{v}",
     }
-    missing = []
-    for key, pattern in FILES.items():
-        name = pattern.format(v=v)
-        if name in sums:
-            tokens[f"SHA256_{key}"] = sums[name]
-        else:
-            missing.append(name)
-            tokens[f"SHA256_{key}"] = "0" * 64
+    for key, name in files.items():
+        tokens[f"SHA256_{key}"] = sums[name]
 
     pat = re.compile(r"\$\{\{\s*([A-Z0-9_]+)\s*\}\}")
     unknown = set()
@@ -83,9 +97,11 @@ def main():
             return m.group(0)
         return tokens[k]
 
-    out = pathlib.Path(a.out)
-    if out.exists():
-        shutil.rmtree(out)
+    out = a.out
+    try:
+        out.mkdir(parents=True, exist_ok=False)
+    except OSError as err:
+        ap.error(str(err))
     for src, dst in SOURCES:
         for f in (ROOT / src).rglob("*"):
             if not f.is_file():
@@ -105,8 +121,6 @@ def main():
     (out / "aur").mkdir(parents=True, exist_ok=True)
     (out / "aur" / "PKGBUILD").write_text(pkg, encoding="utf-8", newline="\n")
 
-    if missing:
-        print("warning: no checksum for: " + ", ".join(missing), file=sys.stderr)
     if unknown:
         print("error: unknown tokens: " + ", ".join(sorted(unknown)), file=sys.stderr)
         return 1

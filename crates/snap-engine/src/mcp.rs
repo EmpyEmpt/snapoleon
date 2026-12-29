@@ -183,6 +183,18 @@ fn read_requests<'scope, W: Write + Send>(
     Ok(())
 }
 
+// Windows.Media.Ocr has no separate preparation step. Only the embedded reader
+// can be warmed there, either directly or via language-aware Auto.
+fn preparation_engines() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        &crate::OCR_ENGINES
+    } else if snap_ocr::sokol_compiled() {
+        &["auto", "sokol"]
+    } else {
+        &[]
+    }
+}
+
 fn handle_message<'scope, W: Write + Send>(
     scope: &'scope thread::Scope<'scope, '_>,
     preferences: &mut preferences::Preferences,
@@ -242,7 +254,7 @@ fn handle_message<'scope, W: Write + Send>(
                     return Some(success(&id, output.into_result(true)));
                 }
                 let mut data = json!({ "previous": previous });
-                if cfg!(target_os = "macos") {
+                if !preparation_engines().is_empty() {
                     data["ocr"] = json!(snap_ocr::preparation_status());
                 }
                 let result = tools::Output::data(data).into_result(false);

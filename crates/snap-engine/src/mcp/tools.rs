@@ -233,7 +233,13 @@ impl Tools {
             return Ok(frame);
         }
         let mut img = (*frame.image).clone();
-        let report = policy.apply(&self.engine, &mut img)?;
+        let mut report = policy.apply(&self.engine, &mut img)?;
+        if let Some(previous) = frame.details.get("privacy") {
+            report["auto"] = json!(report["auto"] == true || previous["auto"] == true);
+            for key in ["manual", "detected"] {
+                report[key] = json!(report[key].as_u64().unwrap_or_default() + previous[key].as_u64().unwrap_or_default());
+            }
+        }
         let mut window = frame.window.clone();
         if let Some(w) = &mut window {
             w.title.clear();
@@ -248,8 +254,10 @@ impl Tools {
         // if the desktop has since been rearranged.
         let mut masked =
             Frame::new(CaptureId::new().0, Arc::new(img), frame.screen_rect, window, frame.scale, frame.layout.clone(), details);
+        // A mask invalidates text and controls, not the choice of reader.
+        masked.observation_engine = frame.observation_engine;
         masked.source_size = frame.source_size;
-        masked.privacy = policy.scope();
+        masked.privacy = policy.scope(frame.privacy.as_ref(), frame.window_region());
         masked.privacy_timings = policy.timings;
         Ok(Arc::new(masked))
     }

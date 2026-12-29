@@ -49,17 +49,11 @@ fn png(img: &RgbaImage) -> Result<Vec<u8>> {
 
 /// Writes the project atomically (temporary file, then rename).
 pub fn save_project(doc: &Document, path: &Path) -> Result<()> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.tmp"));
-    let written = write_archive(doc, &tmp).and_then(|()| std::fs::rename(&tmp, path).map_err(Error::from));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
+    snap_core::paths::write_atomic(path, |file| write_archive(doc, file))
 }
 
-fn write_archive(doc: &Document, tmp: &Path) -> Result<()> {
-    let mut zip = ZipWriter::new(BufWriter::new(File::create(tmp)?));
+fn write_archive(doc: &Document, file: File) -> Result<()> {
+    let mut zip = ZipWriter::new(BufWriter::new(file));
     let packed = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     // PNG data is already compressed; storing it avoids burning CPU for nothing.
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);

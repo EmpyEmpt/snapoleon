@@ -115,14 +115,12 @@ fn recognize_source(
     let engine = match options.engine {
         OcrBackend::Default => s.engine,
         OcrBackend::Native => OcrEngine::Native,
+        #[cfg(all(any(windows, target_os = "macos"), feature = "sokol"))]
         OcrBackend::Sokol | OcrBackend::Auto => {
-            #[cfg(all(target_os = "macos", feature = "sokol"))]
-            match platform::sokol::recognize(img, s, options, _session) {
-                Ok(Some(result)) => return Ok(result),
-                Ok(None) => {}
-                Err(e) if options.engine == OcrBackend::Sokol => return Err(e),
-                Err(e) => tracing::debug!("Sokol OCR failed, trying Vision: {e}"),
-            }
+            return platform::sokol::recognize(img, s, options, _session, || run_engine(OcrEngine::Native, img, s, options, shared));
+        }
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "sokol")))]
+        OcrBackend::Sokol | OcrBackend::Auto => {
             // Explicit auto stays offline, including on platforms without Sokol or system OCR.
             if cfg!(any(target_os = "macos", target_os = "windows")) { OcrEngine::Native } else { OcrEngine::Tesseract }
         }
@@ -173,12 +171,14 @@ struct PreparationStatus {
 /// which cannot guarantee that Apple has compiled every future configuration.
 /// Sokol can serve requests on CPU while preparing another device.
 pub fn preparation_status() -> impl Serialize {
-    #[cfg(all(target_os = "macos", feature = "sokol"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "sokol"))]
     let (sokol, active_device) = platform::sokol::preparation();
+    #[cfg(not(all(any(windows, target_os = "macos"), feature = "sokol")))]
+    let (sokol, active_device) = (Preparation::Unavailable, None);
     #[cfg(all(target_os = "macos", feature = "sokol"))]
     let sokol_packs = platform::sokol::pack_preparation();
     #[cfg(not(all(target_os = "macos", feature = "sokol")))]
-    let (sokol, active_device, sokol_packs) = (Preparation::Unavailable, None, Preparation::Unavailable);
+    let sokol_packs = Preparation::Unavailable;
     let work = warmup();
     let vision = if work.pending.is_some() { Preparation::Preparing } else { work.state };
     PreparationStatus { sokol, sokol_packs, active_device, model_step: sokol_model_step(), vision }
@@ -208,10 +208,10 @@ fn warmup() -> MutexGuard<'static, Warmup> {
 /// Models that can participate in a normal request and have yet to initialize.
 fn cold_models(s: &OcrSettings) -> (bool, bool) {
     let backend = OcrBackend::saved(s);
-    #[cfg(all(target_os = "macos", feature = "sokol"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "sokol"))]
     let sokol = !platform::sokol::initialized()
         && (backend == OcrBackend::Sokol || (backend == OcrBackend::Auto && sokol_supports_languages(&s.languages)));
-    #[cfg(not(all(target_os = "macos", feature = "sokol")))]
+    #[cfg(not(all(any(windows, target_os = "macos"), feature = "sokol")))]
     let sokol = false;
     let vision = cfg!(target_os = "macos")
         && warmup().state != Preparation::Ready
@@ -223,7 +223,7 @@ fn cold_models(s: &OcrSettings) -> (bool, bool) {
     (sokol, vision)
 }
 
-/// Whether recognition may have to wait for model preparation on macOS.
+/// Whether recognition may have to wait for model preparation.
 pub fn warming_up(s: &OcrSettings) -> bool {
     let (sokol, vision) = cold_models(s);
     sokol || vision
@@ -242,28 +242,29 @@ pub fn prewarm_mcp(s: &OcrSettings) {
     queue_warmup(s, selected);
 }
 
-/// Explicitly prepare a local macOS backend in this process without changing
+/// Explicitly prepare a local backend in this process without changing
 /// preferences, taking a capture, or waiting for model initialization.
 pub fn prepare_mcp(settings: &OcrSettings, backend: OcrBackend) -> Result<()> {
-    if !cfg!(target_os = "macos") {
+    if !cfg!(any(windows, target_os = "macos")) || (cfg!(windows) && backend == OcrBackend::Native) {
         return Err(Error::unsupported(t("ocr.error.prepare_unsupported")));
     }
     if backend == OcrBackend::Default {
         return Err(Error::invalid(t("ocr.error.engine")));
     }
     if backend != OcrBackend::Native {
-        #[cfg(all(target_os = "macos", feature = "sokol"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "sokol"))]
         {
             let selected = backend == OcrBackend::Sokol || sokol_supports_languages(&settings.languages);
             platform::sokol::persistent(selected)?;
+            #[cfg(target_os = "macos")]
             if selected {
                 platform::sokol::prepare_packs(true);
             }
         }
-        #[cfg(not(all(target_os = "macos", feature = "sokol")))]
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "sokol")))]
         return Err(Error::unsupported(t("ocr.error.sokol_disabled")));
     }
-    if backend != OcrBackend::Sokol {
+    if cfg!(target_os = "macos") && backend != OcrBackend::Sokol {
         queue_vision(Some(&settings.languages), true)?;
     }
     Ok(())
@@ -295,13 +296,13 @@ pub fn wait_for_vision(settings: &OcrSettings, timeout: Duration, cancelled: &st
 }
 
 fn queue_warmup(s: &OcrSettings, enabled: bool) {
-    if !cfg!(target_os = "macos") {
+    if !cfg!(target_os = "macos") && !sokol_compiled() {
         return;
     }
     let (_sokol, vision) = if enabled { cold_models(s) } else { (false, false) };
     // The accelerator should be ready for the second read, even if Vision
     // is still compiling. Keep single-shot CLI calls free of startup tasks.
-    #[cfg(all(target_os = "macos", feature = "sokol"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "sokol"))]
     if let Err(e) = platform::sokol::persistent(_sokol) {
         tracing::debug!("Sokol OCR warm-up: {e}");
     }
@@ -314,7 +315,9 @@ fn queue_warmup(s: &OcrSettings, enabled: bool) {
                 _ => false,
             },
     );
-    if let Err(e) = queue_vision(vision.then_some(s.languages.as_slice()), false) {
+    if cfg!(target_os = "macos")
+        && let Err(e) = queue_vision(vision.then_some(s.languages.as_slice()), false)
+    {
         tracing::debug!("text recognition warm-up: {e}");
     }
 }
@@ -402,7 +405,9 @@ fn run_engine(
     match engine {
         OcrEngine::Native => {
             let backend = |part: &RgbaImage| platform::recognize(part, &s.languages, options, shared);
-            if cfg!(target_os = "macos") && options.fast {
+            // Windows retries inside the native backend, after compensating text
+            // fringes and checking the WinRT bitmap size limit.
+            if cfg!(windows) || (cfg!(target_os = "macos") && options.fast) {
                 return run::single_pass(img, &backend);
             }
             run::run(img, &|part| {

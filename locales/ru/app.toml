@@ -4,7 +4,17 @@
 countdown = "Снимок через {n}"
 
 [app.dev]
-preview_usage = "Для фонового просмотра в macOS укажите путь к PNG в SNAPOLEON_DEV_SHOT и уберите SNAPOLEON_DEV_SHARED_DATA. Для работы в окне укажите SNAPOLEON_DEV_FOREGROUND=1."
+preview_usage = "Укажите окно в SNAPOLEON_DEV и путь к файлу .png в SNAPOLEON_DEV_SHOT. Для фонового просмотра уберите SNAPOLEON_DEV_SHARED_DATA."
+preview_failed = "Не удалось сохранить предпросмотр в {path}. {error}"
+unknown_view = "Неизвестное окно «{view}» в SNAPOLEON_DEV. Допустимые значения — {views}."
+unknown_page = "Неизвестная страница «{page}» в SNAPOLEON_DEV_PAGE. Допустимые значения — {pages}."
+needs_screen = "Для предпросмотра укажите в SNAPOLEON_DEV_SCREEN путь к образцу изображения."
+needs_video = "Укажите путь к видеофайлу в SNAPOLEON_DEV_VIDEO или к образцу изображения в SNAPOLEON_DEV_SCREEN."
+invalid_delay = "Укажите в SNAPOLEON_DEV_SHOT_DELAY_MS целое неотрицательное число миллисекунд."
+no_window = "При запуске «{view}» не открылось ни одного окна."
+
+[macos.app.dev]
+preview_usage = "Укажите окно в SNAPOLEON_DEV и путь к файлу .png в SNAPOLEON_DEV_SHOT. Для фонового просмотра уберите SNAPOLEON_DEV_SHARED_DATA. Для работы в окне укажите SNAPOLEON_DEV_FOREGROUND=1."
 
 [app.tray]
 tooltip = "Snapoleon"

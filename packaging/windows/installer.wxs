@@ -1,3 +1,4 @@
+<?define Win64 = "yes" ?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <!-- The original upgrade family is UUIDv5(DNS, "snapoleon.app.x64"). cargo-packager
        derives it from the main binary name, which now names the GUI launcher. -->
@@ -52,12 +53,16 @@
             <Environment Id="CommandPath" Name="PATH" Value="[INSTALLDIR]" Action="set" Part="last" Permanent="no" System="yes"/>
           </Component>
           {{/each}}
+          {{resources}}
         </Directory>
       </Directory>
     </Directory>
     <Feature Id="Application" Title="{{product_name}}" Level="1" Absent="disallow">
       <ComponentRef Id="Desktop"/>
       <ComponentRef Id="CommandLine"/>
+      {{#each resource_file_ids}}
+      <ComponentRef Id="{{this}}"/>
+      {{/each}}
     </Feature>
   </Product>
 </Wix>

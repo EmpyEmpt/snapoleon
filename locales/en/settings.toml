@@ -855,7 +855,7 @@ ai = "AI"
 
 [settings.text_ai.engine]
 auto = "Automatic"
-sokol_auto = "Sokol + Vision"
+sokol_auto = "Sokol + Windows"
 sokol = "Sokol OCR"
 native = "System engine"
 tesseract = "Tesseract"
@@ -864,10 +864,10 @@ ocrs = "Built-in"
 [settings.text_ai.ocr_engine]
 label = "Recognition engine"
 desc = "Automatic uses the system engine and falls back to the others."
-with_sokol = "Automatic tries Apple Vision first. Choose Sokol OCR to read text with the local multilingual model."
-sokol_auto = "Sokol OCR reads supported languages. When ready, Vision checks uncertain results. Redaction uses “{engine}”."
-sokol_vision = "Vision reads this language selection. Choose only languages supported by Sokol OCR to use it first. Redaction uses “{engine}”."
-sokol_only = "Sokol OCR runs on this Mac without switching to Vision. Redaction uses “{engine}”."
+with_sokol = "Automatic tries Windows OCR first. Choose Sokol OCR to read text with the local multilingual model."
+sokol_auto = "Sokol OCR reads supported languages. Windows OCR checks uncertain results. Redaction uses “{engine}”."
+sokol_vision = "Windows OCR reads this selection. To try Sokol first, select only languages it supports. Redaction uses “{engine}”."
+sokol_only = "Sokol OCR runs locally on the CPU without switching to Windows OCR. Redaction uses “{engine}”."
 
 [settings.text_ai.ocr_languages]
 label = "Languages"
@@ -1209,3 +1209,12 @@ desc = "Kept in the Keychain."
 
 [macos.settings.text_ai.ai_key]
 desc = "Not needed for local servers. Kept in the Keychain."
+
+[macos.settings.text_ai.engine]
+sokol_auto = "Sokol + Vision"
+
+[macos.settings.text_ai.ocr_engine]
+with_sokol = "Automatic tries Apple Vision first. Choose Sokol OCR to read text with the local multilingual model."
+sokol_auto = "Sokol OCR reads supported languages. When ready, Vision checks uncertain results. Redaction uses “{engine}”."
+sokol_vision = "Vision reads this language selection. Choose only languages supported by Sokol OCR to use it first. Redaction uses “{engine}”."
+sokol_only = "Sokol OCR runs on this Mac without switching to Vision. Redaction uses “{engine}”."

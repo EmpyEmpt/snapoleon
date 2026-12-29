@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/EmpyEmpt/snapoleon/releases/latest"><img alt="Download the latest release" src="https://img.shields.io/github/v/release/EmpyEmpt/snapoleon?label=download&color=5b6cff"></a>
   <a href="docs/MCP.md"><img alt="MCP over stdio" src="https://img.shields.io/badge/MCP-stdio-1d2130"></a>
-  <a href="docs/SOKOL.md"><img alt="Sokol OCR on Mac" src="https://img.shields.io/badge/macOS-Sokol%20OCR-1d2130"></a>
+  <a href="docs/SOKOL.md"><img alt="Sokol OCR for Windows and Mac" src="https://img.shields.io/badge/OCR-Sokol-1d2130"></a>
 </p>
 
 <p align="center">
@@ -34,11 +34,11 @@ the same app to annotate a screenshot, copy a table or trim a recording.
 
 ## Download
 
-| Platform | Download 0.5.0 |
+| Platform | Download 0.6.0 |
 | --- | --- |
-| macOS 14+ | [Universal DMG](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.5.0/Snapoleon-0.5.0-macos-universal.dmg) for Apple silicon and Intel |
-| Windows 10 and 11 | [x64 setup](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.5.0/Snapoleon-0.5.0-windows-x64-setup.exe) · [Arm64 setup](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.5.0/Snapoleon-0.5.0-windows-arm64-setup.exe) |
-| Linux | [x86_64 AppImage](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.5.0/Snapoleon-0.5.0-linux-x86_64.AppImage) · [Arm64 AppImage](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.5.0/Snapoleon-0.5.0-linux-aarch64.AppImage) |
+| macOS 14+ | [Universal DMG](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.0/Snapoleon-0.6.0-macos-universal.dmg) for Apple silicon and Intel |
+| Windows 10 and 11 | [x64 setup](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.0/Snapoleon-0.6.0-windows-x64-setup.exe) · [Arm64 setup](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.0/Snapoleon-0.6.0-windows-arm64-setup.exe) |
+| Linux | [x86_64 AppImage](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.0/Snapoleon-0.6.0-linux-x86_64.AppImage) · [Arm64 AppImage](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.0/Snapoleon-0.6.0-linux-aarch64.AppImage) |
 
 [All releases and checksums](https://github.com/EmpyEmpt/snapoleon/releases/latest) include
 portable Windows ZIPs, an x64 MSI, Linux Debian packages and tarballs.
@@ -63,8 +63,8 @@ and the argument to `mcp`. The client starts a local process over stdio. Reconne
 ### Try it on the dashboard
 
 Save the [original dashboard screenshot](docs/images/editor.png) as `editor.png` and give your agent its absolute path. This works
-without screen access. On Mac, try these two tool calls in one session. Replace `FRAME`
-with the `capture_id` from the first reply. On Windows or Linux, omit `engine`.
+without screen access. Try these two tool calls in one session. Replace `FRAME`
+with the `capture_id` from the first reply. On Linux, omit `engine` to use the configured local reader.
 
 ```text
 look({"path":"/path/to/editor.png","engine":"sokol"})
@@ -116,12 +116,15 @@ without a selection overlay, clipboard change or Library entry. To keep an image
 `snapoleon capture --window-id 4182 --out panel.png --json`.
 [More commands, platforms and output formats](docs/CLI.md)
 
-## Choose Sokol OCR on Mac
+## Choose Sokol OCR on Windows or Mac
 
-The Mac app includes [Sokol OCR](https://github.com/EmpyEmpt/sokol-ocr) for 24 languages.
+Windows builds include [Sokol OCR](https://github.com/EmpyEmpt/sokol-ocr)
+for 16 languages on CPU. The Mac app includes 24 languages.
+Check `ocr.sokol_compiled` with `snapoleon doctor --json`.
+
 Read mixed scripts, copy indented code, extract table cells or search a recording by text.
 Select **Settings → Text and AI → Text recognition → Recognition engine → Sokol OCR**.
-A fresh profile starts with Apple Vision. Use `--engine sokol` for one read without changing settings.
+A fresh profile tries system OCR first. Use `--engine sokol` for one read without changing settings.
 
 ```sh
 snapoleon ocr panel.png --engine sokol --json
@@ -209,7 +212,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for builds, translations and code convent
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your option.
 The original [Sokol code and weights](https://github.com/EmpyEmpt/sokol-ocr/blob/main/LICENSE) use MIT.
-[Third-party notices](https://github.com/EmpyEmpt/sokol-ocr/blob/main/THIRD_PARTY.md) accompany the Mac package.
+[Third-party notices](https://github.com/EmpyEmpt/sokol-ocr/blob/main/THIRD_PARTY.md) accompany the Mac and Windows packages.
 
 Snapoleon uses the [Inter](https://github.com/rsms/inter) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)
 fonts (SIL Open Font License) and [Phosphor Icons](https://phosphoricons.com) (MIT), and is built on

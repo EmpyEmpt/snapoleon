@@ -100,7 +100,7 @@ impl Tools {
         }
         let mut frame = Frame::new(cap.id.0, Arc::new(cap.image), Some(cap.screen_rect), cap.window, cap.scale_factor, layout, details);
         frame.source_size = source_size;
-        frame.privacy = policy.scope();
+        frame.privacy = policy.scope(None, Rect::new(0, 0, source_size.0, source_size.1));
         frame.privacy_timings = policy.timings;
         Ok(frame)
     }

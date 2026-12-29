@@ -27,9 +27,9 @@ Close Snapoleon and stop any MCP server using this installation before updating.
 and fails if the executable is locked. To install silently from PowerShell, wait for the installer to finish.
 
 ```powershell
-Start-Process .\Snapoleon-0.5.0-windows-x64-setup.exe -ArgumentList /S -Wait -PassThru
+Start-Process .\Snapoleon-0.6.0-windows-x64-setup.exe -ArgumentList /S -Wait -PassThru
 # Or, from an elevated shell
-msiexec /i Snapoleon-0.5.0-windows-x64.msi /qn
+msiexec /i Snapoleon-0.6.0-windows-x64.msi /qn
 ```
 
 Restart open terminals and agent hosts. If the command is missing, use the installed
@@ -140,7 +140,7 @@ sudo apt install build-essential pkg-config clang nasm \
   libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libxkbcommon-dev \
   libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev libegl1-mesa-dev libwayland-dev \
   libasound2-dev libx11-dev libxi-dev libxtst-dev libgbm-dev
-cargo build --release -p snapoleon
+cargo build --release --locked -p snapoleon
 ```
 
 What each group is for:
@@ -192,18 +192,22 @@ access during the build.
 
 ## Building installers yourself
 
+Windows packaging also needs Python 3 and the Rust license files (`rustup component add rust-docs`).
+The packager collects the Sokol notices automatically. On Windows ARM64 select only `--formats nsis`
+and pass `-Arch arm64` to the portable ZIP command.
+
 ```sh
 cargo install cargo-packager --locked --version 0.11.8
-cargo build --release -p snapoleon
+cargo build --release --locked -p snapoleon
 cargo packager --config packaging/windows/Packager.toml --release --formats nsis,wix   # Windows
-cargo packager --config packaging/Packager.toml --release --formats app,dmg    # macOS
 cargo packager --config packaging/Packager.toml --release --formats deb  # Linux
 bash packaging/linux/make-appimage.sh   # Linux AppImage
-pwsh packaging/windows/make-portable.ps1 -Exe target/release/snapoleon.exe -Version 0.5.0   # portable zip
+pwsh packaging/windows/make-portable.ps1 -Exe target/release/snapoleon.exe -Version 0.6.0   # portable zip
 ```
 
-On a Mac, `packaging/macos/bundle.sh` builds a signed `Snapoleon.app` for your own use without cargo-packager; see
-[MACOS.md](MACOS.md).
+On a Mac, run [`packaging/macos/bundle.sh`](MACOS.md) for a signed local app. Use the
+[release workflow](../.github/workflows/release.yml) for the universal DMG. It stages the
+additional OCR readers and notices before signing.
 
 ## Uninstalling
 

@@ -1,8 +1,6 @@
 //! Apple Vision `VNRecognizeTextRequest`.
 
 mod separators;
-#[cfg(feature = "sokol")]
-pub(crate) mod sokol;
 
 use std::{
     ffi::c_void,
@@ -44,7 +42,7 @@ pub(crate) fn status() -> (bool, String) {
 }
 
 /// The user's preferred languages (System Settings, Language & Region), then English as the last resort.
-fn profile_languages() -> Vec<String> {
+pub(super) fn profile_languages() -> Vec<String> {
     let mut langs: Vec<String> = NSLocale::preferredLanguages().iter().map(|s| s.to_string()).collect();
     if !langs.iter().any(|l| l.starts_with("en")) {
         langs.push("en-US".into());

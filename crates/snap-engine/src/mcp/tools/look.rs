@@ -89,7 +89,10 @@ impl Tools {
             options.engine = frame.observation_engine;
         }
         if store {
-            Arc::make_mut(&mut frame).observation_engine = options.engine;
+            let observation = Arc::make_mut(&mut frame);
+            observation.observation_engine = options.engine;
+            // A masked view gets a replayable ID only when stored as an observation.
+            observation.details["capture_id"] = json!(observation.id);
         }
         let pending = store.then(|| self.store.put(&frame, None)).transpose()?;
         let ocr_region = if replay { region } else { None };

@@ -214,8 +214,9 @@ unusual layouts and recognition errors can leave gaps.
 The scan runs locally on demand over the full source, including material outside the trim.
 It starts at one frame per second, widening the interval to stay within 1,200 samples.
 There is a 16 MiB budget for indexed lines. If the scan stops early, results may be partial.
-The worker uses a single Sokol session on builds that include it, otherwise system OCR or
-local Tesseract. Video decoding depends on the native reader or an available FFmpeg.
+Windows uses system OCR unless the user selects **Sokol OCR** or **Sokol + Windows**.
+The Mac app uses Sokol and Linux uses local Tesseract. The worker keeps one OCR session
+for the scan to reuse unchanged lines when Sokol is active. Video decoding depends on the native reader or an available FFmpeg.
 On macOS, each native seek drains its own autorelease pool so the worker can release
 decoded surfaces between samples.
 Cancel, clear, change a mask or close the editor to discard the in-memory results.
@@ -374,38 +375,55 @@ Keys under `app.*` belong to the app core (tray, notices, startup).
 
 ## Dev harness
 
-Render a private macOS preview with demo data in one command.
+Render a private preview on macOS or Linux.
 
 ```sh
-SNAPOLEON_DEV=settings SNAPOLEON_DEV_PAGE=hotkeys SNAPOLEON_DEV_SHOT="$TMPDIR/snapoleon-hotkeys.png" cargo run --locked -p snapoleon --bin snapoleon
+SNAPOLEON_DEV=settings SNAPOLEON_DEV_PAGE=hotkeys SNAPOLEON_DEV_SHOT="${TMPDIR:-/tmp}/snapoleon-hotkeys.png" cargo run --locked -p snapoleon --bin snapoleon
+```
+
+On Windows, run the console binary so PowerShell waits for the PNG. This also works over SSH without an
+interactive desktop. In a fresh PowerShell session, run
+
+```powershell
+$env:SNAPOLEON_DEV = 'settings'
+$env:SNAPOLEON_DEV_PAGE = 'hotkeys'
+$env:SNAPOLEON_DEV_SHOT = Join-Path $env:TEMP 'snapoleon-hotkeys.png'
+try {
+    cargo run --locked -p snapoleon --bin snapoleon
+} finally {
+    Remove-Item Env:SNAPOLEON_DEV, Env:SNAPOLEON_DEV_PAGE, Env:SNAPOLEON_DEV_SHOT
+}
 ```
 
 | Variable | Effect |
 |---|---|
 | `SNAPOLEON_DEV=<view>` | `overlay editor pin recorder video library text settings onboarding about steps combine diff scroll colors`. Loads that view without tray, hotkeys, IPC, autostart or URL scheme. |
-| `SNAPOLEON_DEV_PAGE` | settings page key: `general capture hotkeys pipelines destinations links recording text_ai privacy history advanced` |
+| `SNAPOLEON_DEV_PAGE` | settings page key: `general capture hotkeys pipelines destinations links recording text_ai privacy history pins advanced` |
 | `SNAPOLEON_DEV_MODE` | overlay mode: `region window element find ocr codes translate pin record gif scroll color measure` |
-| `SNAPOLEON_DEV_VIDEO` | Video file for the `video` view. With an explicit file in a macOS offscreen preview, `SNAPOLEON_DEV_MODE=find` opens Find and an optional `SNAPOLEON_DEV_QUERY` scans locally and jumps to the first match. Allow time for OCR with `SNAPOLEON_DEV_SHOT_DELAY_MS`. Mode `masks` opens Masks and `SNAPOLEON_DEV_DEMO=1` previews a moving cover at the clip midpoint. Neither writes a video. |
+| `SNAPOLEON_DEV_VIDEO` | Video file for the `video` view. With an explicit file in an offscreen preview, `SNAPOLEON_DEV_MODE=find` opens Find and an optional `SNAPOLEON_DEV_QUERY` scans locally and jumps to the first match. Allow time for OCR with `SNAPOLEON_DEV_SHOT_DELAY_MS`. Mode `masks` opens Masks and `SNAPOLEON_DEV_DEMO=1` previews a moving cover at the clip midpoint. Neither writes a video. |
 | `SNAPOLEON_DEV_THEME` | `light` or `dark` |
 | `SNAPOLEON_DEV_LANG` | `en` or `ru` |
-| `SNAPOLEON_DEV_SHOT=<path.png>` | Save the first view after `SNAPOLEON_DEV_SHOT_DELAY_MS` (default 1500), print the path and quit. On macOS this always renders offscreen. Other platforms capture the native window. |
+| `SNAPOLEON_DEV_SHOT=<path.png>` | Render the first view offscreen after `SNAPOLEON_DEV_SHOT_DELAY_MS` (default 1500), save a PNG, print its path and quit. |
 | `SNAPOLEON_DEV_FOREGROUND=1` | macOS only. Humans can opt in to an interactive window by omitting `SNAPOLEON_DEV_SHOT`. |
 | `SNAPOLEON_DEV_DEMO` | `1`: demo content where a view would otherwise wait for real input: the steps HUD records a simulated session, the scroll view "scrolls" the screen below its area, the colors tool starts with sample picks. `guide`: the steps view opens the guide editor on a finished demo guide. |
 | `SNAPOLEON_DEV_EDITOR_*` | editor state for screenshots (`views/editor/demo.rs`): `_DEMO=1` sample shapes, `_TOOL=<id>` active tool, `_SELECT=last\|all`, `_TAB=beautify\|text\|export`, `_PANEL=0` hides the side panel, `_BEAUTIFY=1`, `_EDIT_TEXT=1`, `_RUN=ocr\|redact`, `_OPEN=<file.snap>`, `_PII=1` a page with personal data instead of the screenshot. |
 | `SNAPOLEON_DEV_SCREEN=<image>` | use this picture instead of a live screenshot of the primary monitor as the demo source (overlay, editor, pin, combine, diff, library thumbnails). Offscreen previews can only read supplied pixels. |
 | `SNAPOLEON_DEV_TEXT` | Synthetic sample text for the offscreen `text` view. |
 | `SNAPOLEON_DEV_QUERY`, `SNAPOLEON_DEV_FIND_AREA`, `SNAPOLEON_DEV_FIND_FORMAT` | With `SNAPOLEON_DEV=overlay`, `SNAPOLEON_DEV_MODE=find` and `SNAPOLEON_DEV_SCREEN`, prefill a search, select a crop in image pixels (`x,y,w,h`) or preview `code`, `table`, `markdown` or `translate`. Offscreen Find previews disable clipboard writes and translation requests. In interactive fixture mode the live pin watches the supplied image file only. |
-| `SNAPOLEON_DEV_SHARED_DATA` | Use real settings, history and logs. Rejected for macOS offscreen previews. |
+| `SNAPOLEON_DEV_SHARED_DATA` | Use real settings, history and logs. Rejected for all offscreen previews. |
 | `SNAPOLEON_RENDERER` | not a dev-only variable: `wgpu` or `glow` forces that renderer (and `glow` never falls back); `glow-fail` makes OpenGL context creation fail on purpose, to test the fallback. The log line `snap-shell renderer` says what is in use. See "Renderer" below. |
 
 Dev runs use **portable data** (`<exe dir>/data` for a source build, `$TMPDIR/app.snapoleon.dev/data` for a signed
 macOS bundle). The log is in `data/logs/snapoleon.log`. The library can seed a demo history with thumbnails,
 text, tags, favorites and links. The text view shows English and Russian samples.
 
-### On macOS
+### Offscreen previews
 
-A shot bypasses the native event loop. The shell renders egui into a Metal texture at 2× and writes a PNG.
-No window can take focus or sit above another application. Screen Recording permission is unnecessary.
+A shot bypasses the native event loop. The shell renders egui at 2× into a wgpu texture using Metal on macOS,
+DX12 or Vulkan on Windows, and Vulkan or GL on Linux. No window can take focus or sit above another application.
+Screen Recording permission is unnecessary. The process exits with code 0 after writing the PNG, 2 for invalid
+preview arguments, or 1 for a rendering, file or adapter failure. Check the exit status before opening an existing
+output path. If no adapter is available, the preview fails without attempting a desktop capture.
 Previews show app content only. Native title bar controls, menus, accessibility and desktop interactions
 require separate interactive verification.
 
@@ -413,8 +431,9 @@ Supply `SNAPOLEON_DEV_SCREEN` with a fixture image for editor, overlay, pin, com
 Pass a local video with `SNAPOLEON_DEV_VIDEO` or supply an image for a generated slideshow. Steps, recorder and
 scroll previews never capture live input. The recorder displays a simulated HUD. The preview
 does not exercise the live detector, recording permissions or the encoder.
-Without a shot path, macOS refuses to launch a dev view unless a human explicitly sets
-`SNAPOLEON_DEV_FOREGROUND=1`. Agents must use offscreen previews and leave the user's desktop alone.
+
+Without a shot path, a dev view opens an interactive window on Windows and Linux. On macOS a human must
+also set `SNAPOLEON_DEV_FOREGROUND=1`. Agents must use offscreen previews and leave the user's desktop alone.
 
 Capture, permissions, notifications, hotkeys and links depend on the signed bundle. See [MACOS.md](MACOS.md)
 for intentional interactive work.

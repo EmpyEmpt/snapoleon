@@ -21,7 +21,7 @@ members = [
 default-members = ["apps/snapoleon"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/EmpyEmpt/snapoleon"
@@ -85,6 +85,9 @@ opt-level = 3
 [profile.release.package.snap-annotate]
 opt-level = 3
 [profile.release.package.sokol-ocr]
+opt-level = 3
+# Windows runs Sokol's convolutions through this crate instead of Accelerate.
+[profile.release.package.matrixmultiply]
 opt-level = 3
 [profile.release.package.snap-ocr]
 opt-level = 3

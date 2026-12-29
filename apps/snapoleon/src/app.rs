@@ -461,7 +461,6 @@ impl ShellApp<AppEvent> for App {
             AppEvent::SettingsChanged => self.reload_settings(sh),
             AppEvent::HistoryChanged => self.history_changed(sh),
             AppEvent::ViewMsg { win, msg } => self.deliver(sh, win, msg),
-            AppEvent::DevShot => self.dev_shot(sh),
         }
         self.flush(sh);
     }

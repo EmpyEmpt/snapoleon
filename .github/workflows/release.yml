@@ -46,6 +46,7 @@ jobs:
           - { arch: x64, os: windows-latest, target: x86_64-pc-windows-msvc }
           - { arch: arm64, os: windows-11-arm, target: aarch64-pc-windows-msvc }
     env:
+      SNAPOLEON_WINDOWS_ARCH: ${{ matrix.arch }}
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
       AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
@@ -54,9 +55,13 @@ jobs:
       AZURE_TS_PROFILE: ${{ secrets.AZURE_TS_PROFILE }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+          components: rust-docs
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
@@ -351,12 +356,30 @@ jobs:
           path: dist
           pattern: dist-*
           merge-multiple: true
-      - name: Checksums
+      - name: Generate checksums from nonempty package files
         working-directory: dist
         run: |
-          ls -l
+          for file in *; do
+            if [[ ! -f "$file" || ! -s "$file" || -L "$file" ]]; then
+              echo "::error::Missing, empty or invalid package file $file"
+              exit 1
+            fi
+          done
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
+      - name: Require all 12 packages and render winget / Scoop / Chocolatey / Homebrew / Flatpak / AUR
+        run: |
+          python3 packaging/render-manifests.py \
+            --version "${VERSION#v}" \
+            --sums dist/SHA256SUMS \
+            --repo "${{ github.repository }}" \
+            --out rendered
+          find rendered -type f | sort
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-manifests
+          path: rendered
+          if-no-files-found: error
       - name: Minisign signature
         if: env.MINISIGN_SECRET_KEY != ''
         working-directory: dist
@@ -365,6 +388,11 @@ jobs:
           echo "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
           printf '%s\n' "$MINISIGN_PASSWORD" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m SHA256SUMS -x SHA256SUMS.minisig
           rm "$RUNNER_TEMP/minisign.key"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: dist/*
+          if-no-files-found: error
       - name: Release notes from CHANGELOG.md
         if: github.event_name == 'push'
         run: |
@@ -379,36 +407,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          fail_on_unmatched_files: true
           body_path: release-notes.md
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
-      - name: Keep dist for the manifest job
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-files
-          path: dist/*
-
-  manifests:
-    name: render package manifests
-    needs: publish
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-files
-          path: dist
-      - name: Render winget / Scoop / Chocolatey / Homebrew / Flatpak / AUR
-        run: |
-          python3 packaging/render-manifests.py \
-            --version "${VERSION#v}" \
-            --sums dist/SHA256SUMS \
-            --repo "${{ github.repository }}" \
-            --out rendered
-          find rendered -type f | sort
-      - uses: actions/upload-artifact@v4
-        with:
-          name: package-manifests
-          path: rendered
-          if-no-files-found: error

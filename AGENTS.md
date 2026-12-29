@@ -33,15 +33,17 @@ Views include `overlay editor pin recorder video library text settings onboardin
 colors`. See [docs/APP.md](docs/APP.md#dev-harness) for fixture variables. On Windows and Linux
 `SNAPOLEON_DEV=<view> target/debug/snapoleon` opens a native window.
 
-## Preserve desktop focus on macOS
+## Preserve desktop focus on every platform
 
-Use a fresh build and a private offscreen PNG. This command builds the current binary before rendering.
+Agents must use a fresh build and a private offscreen PNG. This command builds the current binary before rendering.
 
 ```sh
-SNAPOLEON_DEV=settings SNAPOLEON_DEV_PAGE=hotkeys SNAPOLEON_DEV_SHOT="$TMPDIR/snapoleon-hotkeys.png" cargo run --locked -p snapoleon --bin snapoleon
+SNAPOLEON_DEV=settings SNAPOLEON_DEV_PAGE=hotkeys SNAPOLEON_DEV_SHOT="${TMPDIR:-/tmp}/snapoleon-hotkeys.png" cargo run --locked -p snapoleon --bin snapoleon
 ```
 
-Read the PNG directly. For editor and overlay views supply a synthetic `SNAPOLEON_DEV_SCREEN`, and for video
+On Windows follow the PowerShell example in [docs/APP.md](docs/APP.md#dev-harness). Use `snapoleon.exe` so
+the caller waits for output even over SSH. Check for exit code 0 and read the PNG directly.
+For editor, overlay, pin, combine and diff views supply a synthetic `SNAPOLEON_DEV_SCREEN`, and for video
 supply `SNAPOLEON_DEV_VIDEO`. Never use `SNAPOLEON_DEV_FOREGROUND` or `SNAPOLEON_DEV_SHARED_DATA` as an agent.
 If a preview fails, diagnose it without launching a native window. Preserve the user's focus, keyboard, clipboard,
 desktop and permissions. Never use `open`, `--run`, foreground app automation or real recording as a fallback.

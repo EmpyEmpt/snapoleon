@@ -1,6 +1,6 @@
 //! Pure-Rust fallback (`ocrs`). Models are fetched on first use.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -53,13 +53,12 @@ fn download(name: &str) -> Result<PathBuf> {
         .build()
         .into();
     let resp = agent.get(format!("{MODEL_BASE}/{name}")).call().map_err(Error::network)?;
-    let tmp = dest.with_extension("part");
-    let copied = File::create(&tmp).and_then(|mut f| io::copy(&mut resp.into_body().into_reader(), &mut f));
-    if let Err(e) = copied {
-        let _ = fs::remove_file(&tmp);
-        return Err(e.into());
-    }
-    fs::rename(&tmp, &dest)?;
+    // The mutex serializes this process only. Other CLI instances can be
+    // downloading the same model into the same profile.
+    paths::write_atomic(&dest, |mut file| {
+        io::copy(&mut resp.into_body().into_reader(), &mut file)?;
+        Ok(())
+    })?;
     Ok(dest)
 }
 

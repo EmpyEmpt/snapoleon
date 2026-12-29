@@ -8,7 +8,7 @@
 //! - `SNAPOLEON_DEV_MODE=<mode>`: overlay mode (`region`, `window`, `ocr`, `color`, ...)
 //! - `SNAPOLEON_DEV_VIDEO=<path>`: video for the `video` view
 //! - `SNAPOLEON_DEV_THEME=light|dark`, `SNAPOLEON_DEV_LANG=en|ru`
-//! - `SNAPOLEON_DEV_SHOT=<path.png>`: save a screenshot of the view's first window once it has
+//! - `SNAPOLEON_DEV_SHOT=<path.png>`: save a PNG of the first view offscreen once it has
 //!   rendered for `SNAPOLEON_DEV_SHOT_DELAY_MS` (default 1500), then quit.
 
 use std::{
@@ -21,14 +21,14 @@ use snap_capture::CaptureOptions;
 use snap_core::{
     Capture, CaptureContext, CaptureKind, Point, Rect, RgbaImage, Settings,
     settings::{ImageFormat, VideoFormat},
+    t, tf,
 };
 use snap_engine::{Engine, RecordTarget};
 use snap_history::Entry;
-use snap_shell::{Shell, WindowKey};
+use snap_shell::Shell;
 
 use crate::{
     app::App,
-    commands::Command,
     events::AppEvent,
     views::{
         self,
@@ -65,43 +65,67 @@ pub struct Dev {
     page: Option<String>,
     mode: Option<String>,
     video: Option<PathBuf>,
-    shot: Option<PathBuf>,
-    shot_delay: Duration,
     pub dark: Option<bool>,
     pub lang: Option<String>,
-    /// The first window the view opened; the one the screenshot is taken of.
-    target: Option<WindowKey>,
 }
 
 /// The interactive harness is opt-in on macOS. A shot always stays offscreen.
 pub(crate) fn offscreen() -> bool {
-    cfg!(target_os = "macos")
-        && (std::env::var_os("SNAPOLEON_DEV_SHOT").is_some()
-            || std::env::var_os("SNAPOLEON_DEV").is_some() && std::env::var("SNAPOLEON_DEV_FOREGROUND").as_deref() != Ok("1"))
+    std::env::var_os("SNAPOLEON_DEV_SHOT").is_some()
+        || cfg!(target_os = "macos")
+            && std::env::var_os("SNAPOLEON_DEV").is_some()
+            && std::env::var("SNAPOLEON_DEV_FOREGROUND").as_deref() != Ok("1")
 }
 
-/// A dev preview cannot prompt to unlock the user's Keychain. Its history lives in portable data.
+/// A dev preview must not access the system credential store. Its history lives in portable data.
 pub(crate) fn preview_engine(settings: Settings) -> Engine {
     use std::sync::Arc;
     let history = snap_history::History::open_default().map_err(|e| tracing::warn!("preview history: {e}")).ok().map(Arc::new);
     Engine::with_parts(settings, Arc::new(snap_core::secrets::MemoryStore::default()), history)
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn preview(config: snap_shell::ShellConfig, app: App, path: &Path, delay: Duration) -> snap_core::Result<()> {
+    if let Some(dev) = &app.dev
+        && dev.view == "video"
+        && let Some(path) = &dev.video
+        && !path.is_file()
+    {
+        return Err(snap_core::Error::NotFound(tf("image.error.no_file", &[("path", &path.display().to_string())])));
+    }
     let image = snap_shell::render_preview(config, app, delay)?;
-    save_shot(&image, path, 2.0)
+    snap_image::encode::save(&image, path, ImageFormat::Png, 90, false, Some(2.0))?;
+    Ok(())
+}
+
+/// Reject bad fixture requests before a missing view could fall through to the installed app.
+pub(crate) fn preview_output(dev: Option<&Dev>) -> Result<(PathBuf, Duration), String> {
+    let usage = || t("app.dev.preview_usage").into_owned();
+    let dev = dev.ok_or_else(usage)?;
+    let path = std::env::var_os("SNAPOLEON_DEV_SHOT").map(PathBuf::from).ok_or_else(usage)?;
+    if std::env::var_os("SNAPOLEON_DEV_SHARED_DATA").is_some() || snap_image::encode::format_from_path(&path) != Some(ImageFormat::Png) {
+        return Err(usage());
+    }
+    if !VIEWS.contains(&dev.view.as_str()) {
+        return Err(tf("app.dev.unknown_view", &[("view", &dev.view), ("views", &VIEWS.join(", "))]));
+    }
+    if dev.view == "settings"
+        && let Some(page) = &dev.page
+        && SettingsPage::from_key(page).is_none()
+    {
+        return Err(tf("app.dev.unknown_page", &[("page", page), ("pages", &SettingsPage::ALL.map(SettingsPage::key).join(", "))]));
+    }
+    let needs_image = matches!(dev.view.as_str(), "overlay" | "editor" | "pin" | "combine" | "diff");
+    if (needs_image || dev.view == "video" && dev.video.is_none()) && std::env::var_os("SNAPOLEON_DEV_SCREEN").is_none() {
+        return Err(t(if needs_image { "app.dev.needs_screen" } else { "app.dev.needs_video" }).into_owned());
+    }
+    let delay = match std::env::var_os("SNAPOLEON_DEV_SHOT_DELAY_MS") {
+        Some(ms) => ms.to_str().and_then(|v| v.parse().ok()).ok_or_else(|| t("app.dev.invalid_delay").into_owned())?,
+        None => 1500,
+    };
+    Ok((path, Duration::from_millis(delay)))
 }
 
 impl Dev {
-    #[cfg(target_os = "macos")]
-    pub(crate) fn preview_output(&self) -> Option<(PathBuf, Duration)> {
-        if std::env::var_os("SNAPOLEON_DEV_SHARED_DATA").is_some() {
-            return None;
-        }
-        Some((self.shot.clone()?, self.shot_delay))
-    }
-
     pub fn from_env() -> Option<Dev> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         let view = var("SNAPOLEON_DEV")?;
@@ -110,20 +134,28 @@ impl Dev {
             page: var("SNAPOLEON_DEV_PAGE"),
             mode: var("SNAPOLEON_DEV_MODE"),
             video: var("SNAPOLEON_DEV_VIDEO").map(PathBuf::from),
-            shot: var("SNAPOLEON_DEV_SHOT").map(PathBuf::from),
-            shot_delay: Duration::from_millis(var("SNAPOLEON_DEV_SHOT_DELAY_MS").and_then(|v| v.parse().ok()).unwrap_or(1500)),
             dark: var("SNAPOLEON_DEV_THEME").map(|v| !v.eq_ignore_ascii_case("light")),
             lang: var("SNAPOLEON_DEV_LANG"),
-            target: None,
         })
     }
 }
 
 impl App {
-    /// Open the requested view with demo data and schedule the screenshot.
+    /// Open the requested view with demo data.
     pub(crate) fn dev_start(&mut self, sh: &mut Shell<AppEvent>) {
         let Some(dev) = self.dev.clone() else { return };
-        let screen = if dev.view == "recorder" || dev.view == "video" && dev.video.is_some() { None } else { demo_screenshot() };
+        let screen = match dev.view.as_str() {
+            "video" if dev.video.is_some() => None,
+            "overlay" | "editor" | "pin" | "combine" | "diff" | "library" | "video" => {
+                let image = demo_screenshot();
+                if sh.offscreen() && image.is_none() && std::env::var_os("SNAPOLEON_DEV_SCREEN").is_some() {
+                    sh.quit();
+                    return;
+                }
+                image
+            }
+            _ => None,
+        };
         let engine = self.engine.clone();
         let crop = |i: usize| screen.as_ref().map(|s| demo_crop(s, i));
         let opened = match dev.view.as_str() {
@@ -148,7 +180,11 @@ impl App {
                 None => Vec::new(),
             },
             "pin" => match crop(0) {
-                Some(image) => self.open_windows(sh, |cx| views::pin::open(cx, image, None)),
+                Some(image) => {
+                    // A pin without an origin consults the real desktop cursor.
+                    let origin = sh.offscreen().then(|| Rect::new(0, 0, image.width(), image.height()));
+                    self.open_windows(sh, |cx| views::pin::open(cx, image, origin))
+                }
                 None => Vec::new(),
             },
             "recorder" => {
@@ -207,65 +243,16 @@ impl App {
                 self.open_windows(sh, |cx| views::colors::open(cx, ColorToolInput::Picked(sample)))
             }
             other => {
-                eprintln!("unknown SNAPOLEON_DEV view '{other}'; views: {}", VIEWS.join(", "));
+                eprintln!("{}", tf("app.dev.unknown_view", &[("view", other), ("views", &VIEWS.join(", "))]));
                 sh.quit();
                 return;
             }
         };
-        if let Some(dev) = &mut self.dev {
-            dev.target = opened.first().copied();
-        }
         if opened.is_empty() {
-            eprintln!("the '{}' view opened no window", dev.view);
+            eprintln!("{}", tf("app.dev.no_window", &[("view", &dev.view)]));
             sh.quit();
-            return;
-        }
-        if !sh.offscreen() && dev.shot.is_some() {
-            let proxy = sh.proxy();
-            std::thread::spawn(move || {
-                std::thread::sleep(dev.shot_delay);
-                proxy.send(AppEvent::DevShot);
-            });
         }
     }
-
-    /// Screenshot the dev view's window, then quit.
-    pub(crate) fn dev_shot(&mut self, sh: &mut Shell<AppEvent>) {
-        if sh.offscreen() {
-            return;
-        }
-        let Some((path, target)) = self.dev.as_ref().and_then(|d| Some((d.shot.clone()?, d.target?))) else { return };
-        let proxy = sh.proxy();
-        let Some(native) = sh.native_id(target) else {
-            eprintln!("{}", snap_core::t("capture.error.no_window_id"));
-            proxy.send(AppEvent::Command(Command::Quit));
-            return;
-        };
-        // HUDs hide themselves from captures; the harness needs to see them.
-        let _ = sh.set_exclude_from_capture(target, false);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(250));
-            match take_shot(native, &path) {
-                Ok(()) => println!("dev shot: {}", path.display()),
-                Err(e) => eprintln!("dev shot failed: {e}"),
-            }
-            proxy.send(AppEvent::Command(Command::Quit));
-        });
-    }
-}
-
-/// Never put another application's pixels in a dev screenshot when the target disappears.
-fn take_shot(native: u64, path: &Path) -> snap_core::Result<()> {
-    let capture = snap_capture::capture_window(native, &CaptureOptions::default())?;
-    save_shot(&capture.image, path, capture.scale_factor)
-}
-
-fn save_shot(image: &RgbaImage, path: &Path, scale: f32) -> snap_core::Result<()> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
-    }
-    snap_image::encode::save(image, path, ImageFormat::Png, 90, false, Some(scale))?;
-    Ok(())
 }
 
 fn overlay_mode(name: Option<&str>) -> OverlayMode {
@@ -330,7 +317,8 @@ fn demo_context(i: usize) -> CaptureContext {
 /// A short MP4 made from the demo crops, when the platform can encode one.
 fn demo_video(crop: &dyn Fn(usize) -> Option<RgbaImage>) -> Option<PathBuf> {
     let slides: Vec<(RgbaImage, u64)> = (0..4).filter_map(|i| Some((crop(i)?, 800))).collect();
-    let path = std::env::temp_dir().join("snapoleon-dev-demo.mp4");
+    let path = snap_core::paths::cache_dir().join(format!("demo-{}.mp4", snap_core::CaptureId::new()));
+    std::fs::create_dir_all(path.parent()?).ok()?;
     snap_record::slideshow::render(&slides, &path, 15).map_err(|e| tracing::warn!("demo video: {e}")).ok()?;
     Some(path)
 }
