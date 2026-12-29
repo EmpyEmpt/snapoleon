@@ -21,6 +21,11 @@ On Windows, call `list_windows({"grouped":true})` to get `groups` alongside the 
 Each group lists `window_ids` in front-to-back order for one `root_owner_id`. A hidden or filtered root
 can be absent from the rows. Unknown owners produce singletons. Use a popup's own ID for its image.
 See [menu ownership and scaling](CLI.md#windows-menus-dialogs-and-scaling) for monitor and window DPI.
+
+On X11, Snapoleon reads the modern window title first, then checks the older `WM_NAME` property
+when the title is blank. Some X11 clients omit the process ID. If two windows have the same title,
+use their distinct numeric IDs. Run `list_windows` again after a window closes.
+
 Examples below show the tool's `arguments` object.
 
 ## Read a window, then locate a target
