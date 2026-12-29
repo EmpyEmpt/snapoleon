@@ -72,7 +72,8 @@ impl Tools {
         Ok(Recognition { result, cache_hit: false, incremental })
     }
 
-    pub(super) fn ocr_image(&self, args: &Value) -> Result<Output> {
+    pub(super) fn ocr_image(&self, call: Request<'_>) -> Result<Output> {
+        let args = call.args;
         let start = Instant::now();
         let options = options(args)?;
         let profile = flag(args, "profile", false)?;
@@ -92,7 +93,7 @@ impl Tools {
         }
 
         let source = Instant::now();
-        let frame = self.source(args)?;
+        let frame = self.source(call)?;
         let source_ms = source.elapsed().as_secs_f64() * 1000.0;
         let ocr = Instant::now();
         let Recognition { result, cache_hit, incremental } = self.recognize(&frame, region, options)?;
@@ -144,6 +145,7 @@ impl Tools {
                 "source_ms": source_ms, "ocr_ms": ocr_ms, "cache_hit": cache_hit,
                 "total_ms": start.elapsed().as_secs_f64() * 1000.0,
             });
+            frame.privacy_timings.profile(args, &mut data["profile"]);
             if !cache_hit {
                 crate::profile_ocr_device(&mut data["profile"], &result);
             }

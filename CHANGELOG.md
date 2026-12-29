@@ -2,6 +2,28 @@
 
 All notable changes to Snapoleon. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.5.0] - 2026-12-29
+
+### Screen access for agents
+
+- Call `look` to read visible text and native controls in one observation. Search that same frame with `find`, ask for a matching crop or follow what changed without taking over the desktop.
+- A saved observation now keeps its OCR engine when you search it. You can still request a different one. `get_capture` and `pin_capture` both accept `capture_id`.
+- Text and automatic masking run on workers so the MCP connection can respond during model preparation. Check readiness with `profile`. The first accurate Vision read can still take several seconds.
+- On macOS, automatic masking with Vision now reports slow preparation after one second and limits the privacy scan to five seconds per image. It withholds the image on failure. Check `profile` and retry with masking enabled.
+
+### Local OCR on macOS
+
+- The universal app includes [Sokol OCR](https://github.com/EmpyEmpt/sokol-ocr) with 24 languages. Choose **Sokol OCR** in **Settings → Text and AI**, pass `--engine sokol` on the command line or use `"engine":"sokol"` in MCP. Existing engine preferences are preserved.
+- Find text on screen, select words or columns and copy text, code or a table. Sokol also returns word boxes and language estimates to agents.
+- Repeated observations can reuse unchanged text. `profile` reports the status of the embedded model and multilingual readers separately.
+
+### Capture and recording
+
+- Recording, video export and pipeline masking include additional safeguards for private content. A later mask cannot change an earlier save or upload. Apply masks before sharing.
+- macOS video seeking releases decoded surfaces after each operation. Developer previews render offscreen unless explicitly opened. Local installs leave a running editor alone unless a restart is requested.
+
+Reconnect MCP clients after upgrading. See the [MCP guide](https://github.com/EmpyEmpt/snapoleon/blob/v0.5.0/docs/MCP.md), [Mac OCR guide](https://github.com/EmpyEmpt/snapoleon/blob/v0.5.0/docs/SOKOL.md) and [installation instructions](https://github.com/EmpyEmpt/snapoleon/blob/v0.5.0/docs/INSTALL.md).
+
 ## [0.4.0] - 2026-12-27
 
 ### Observe a window in one request

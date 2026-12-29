@@ -23,12 +23,14 @@ impl Tools {
     pub(super) fn deliver(
         &self,
         frame: &Frame,
-        args: &Value,
+        call: Request<'_>,
         before: Option<&Frame>,
         default: &str,
         marks: &[(usize, Rect)],
         mut profile: Value,
     ) -> Result<Output> {
+        call.check()?;
+        let args = call.args;
         let start = Instant::now();
         let mode = output_mode(args, default)?;
         let region = if args["id"].is_string() || args["capture_id"].is_string() { render::region(args)? } else { None };
@@ -140,6 +142,7 @@ impl Tools {
         }
         if args.get("save_to").is_some() {
             let t = Instant::now();
+            call.check()?;
             let scale = frame.screen_rect.map(|_| frame.scale);
             data["file"] = json!(self.save_to(required(args, "save_to")?, &pixels, scale)?);
             profile["save_ms"] = json!(ms(t));
@@ -148,6 +151,7 @@ impl Tools {
             data["age_ms"] = json!(snap_core::now_ms().saturating_sub(taken).max(0));
         }
         if flag(args, "profile", false)? {
+            frame.privacy_timings.profile(args, &mut profile);
             profile["delivery_prep_ms"] = json!(ms(start));
             data["profile"] = profile;
         }

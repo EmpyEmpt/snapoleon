@@ -1,12 +1,27 @@
 # Observing a window with Snapoleon
 
-[Connect the MCP server](CLI.md#mcp), then call `list_windows`. Check the app, title and PID. Window rows are fresh. The Screen Recording hint may be up to one second old. Use `permissions` to recheck it immediately.
+[Connect the MCP server](CLI.md#connect-a-client) and keep the same session for follow-up calls.
+The [tool list](CLI.md#mcp) covers captures, text, controls and saved images. To observe one
+background window without moving focus, start with a non-sensitive target.
+
+| Tool | Arguments | What to check |
+|---|---|---|
+| `permissions` | `{}` | Check the host and running app separately. |
+| `list_windows` | `{"query":"Editor"}` | Replace `Editor` with an app or title. Confirm the title and PID before using the ID. |
+| `look` | `{"window":3812}` | Replace `3812` with that ID. Read the controls and text in `structuredContent.elements`. |
+| `find` | `{"capture_id":"FRAME","query":"Export","crop":true}` | Use the `capture_id` from `look`. Check `count`, `ambiguous` and the matching crop. |
+
+OCR runs locally. Your client receives the returned text and any requested images.
+Apply [privacy masks](#mask-sensitive-areas) on the first observation and each fresh capture.
+To start with a local file instead, pass `{"path":"/path/to/panel.png"}` to `look`. No screen
+access is needed. Window rows are fresh, but their Screen Recording hint can be up to one second old.
+Use `permissions` to recheck it immediately.
 
 On Windows, call `list_windows({"grouped":true})` to get `groups` alongside the usual rows.
 Each group lists `window_ids` in front-to-back order for one `root_owner_id`. A hidden or filtered root
 can be absent from the rows. Unknown owners produce singletons. Use a popup's own ID for its image.
 See [menu ownership and scaling](CLI.md#windows-menus-dialogs-and-scaling) for monitor and window DPI.
-Replace `3812` below with the intended window ID. Tool examples show the `arguments` object.
+Examples below show the tool's `arguments` object.
 
 ## Read a window, then locate a target
 
@@ -163,12 +178,13 @@ request ID. To cancel request 42, send this notification with the original ID an
 {"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":42}}
 ```
 
-Accepted cancellation suppresses the reply. Native capture or OCR may finish before the worker exits.
-Closing stdin or shutting down cancels outstanding watches. Standalone OCR, `look` and `find` share two separate worker
-slots. A cold Vision model can take time to load. While it loads, other requests can still run. EOF
-allows pending OCR to finish. Explicit cancellation suppresses the reply even when the OS is busy.
-OCR inside `capture_window` or `get_capture`, including text delivery and automatic masking,
-runs synchronously. A long first read on these paths can delay other requests and cancellation.
+Accepted cancellation suppresses the reply. A native capture or OCR call can retain its worker
+slot until it finishes. Closing stdin cancels outstanding watches and lets other pending OCR finish.
+
+Two additional worker slots serve `ocr_image`, `look`, `find` and requests that read text or use
+`privacy.auto`, including `capture_window` and `get_capture`. This lets other calls such as
+`profile` run while Vision loads. If both slots are busy, wait for a request to finish before
+submitting another OCR call.
 
 ## Live frames and permissions
 
@@ -234,6 +250,22 @@ per-request overrides and line hints. A failed scan stops the request. A success
 miss text and does not detect faces or QR codes. Use explicit masks for known private areas.
 Pixel comparisons, OCR watches and text output use the masked pixels. Avoid masking the target label.
 
+On macOS, automatic masking with the regular Native or Auto engine needs Apple Vision.
+Call `profile` with `{"prepare_ocr":"native"}` in advance, or let the first masked request
+start preparation on a blank image. If Vision takes more than one second to prepare, the
+request returns an error before capturing the screen. Check `profile({})` on the same connection.
+When `ocr.vision` is `ready`, retry the original request with `privacy.auto` still enabled.
+
+Each image has a five-second limit for waiting for the privacy worker and completing its
+OCR scan. The server runs one such scan at a time. A timeout stops delivery and saving.
+macOS may continue processing that one image. The server discards late results and starts
+no other privacy scan until the worker is free. If timeouts persist, restart the MCP server.
+These limits do not cover the capture itself, encoding or a separate text output request.
+
+With `"profile":true`, compare `profile.privacy_prepare_ms` and `profile.privacy_scan_ms`
+with `profile.grab_ms` on a successful capture. The scan time includes waiting for the worker.
+A watch sums scan time over the frames it checked. These timings contain no recognized text.
+
 Masking applies per request. Earlier files, captures and client messages remain intact. The macOS
 app relay passes unmasked pixels through an owner-only temporary file. The app removes the file name
 before writing any pixels. MCP applies masks before it stores a frame, saves it or sends results.
@@ -252,10 +284,16 @@ current layout and filters. Check `inspection.truncated`. Custom controls may ha
 
 ## Read text with Sokol
 
-The [private Mac build](MACOS.md#private-sokol-build) accepts the same [engine choices](CLI.md#choosing-an-ocr-engine)
-as the CLI. Omit `engine` for saved preferences. Choose `"engine":"sokol"` to require
-local Sokol recognition, `"engine":"native"` for Vision or `"engine":"auto"`
-to allow Vision to handle other languages or uncertain frames. Check `engine` in the reply.
+On macOS, use `"engine":"sokol"` to require [Sokol OCR](SOKOL.md) or `"engine":"native"`
+to require Apple Vision. With `"engine":"auto"`, Sokol reads supported language selections
+first and Vision can handle other languages, failures, empty results and uncertain frames.
+Check `engine` in the reply. A result of `sokol+local-packs` means the script readers were
+enabled, even if the embedded model could read the entire image.
+
+Omit `engine` on a fresh observation to follow saved preferences. A fresh macOS profile uses
+Vision first. Windows uses Windows.Media.Ocr for `native` and `auto`. On Linux, `auto` uses
+Tesseract and `native` is unavailable. See [engine choices](CLI.md#choosing-an-ocr-engine).
+The server refreshes saved OCR settings between requests. Reconnect after upgrading the binary.
 
 To locate drawn text in a stored frame, call **`ocr_image`** with its `capture_id` or use `path`
 for a local file.
@@ -365,13 +403,18 @@ This call uses no screen pixels and leaves desktop preferences unchanged.
 {"prepare_ocr":"auto"}
 ```
 
-Choose `sokol` for the local multilingual reader, `native` for Apple Vision, or `auto` for
-Vision and Sokol when the saved languages allow it. Check `profile({})` in the same process
-for `ocr.sokol`, `ocr.vision`, `ocr.active_device` and `ocr.model_step`. The two engine states
-are `cold`, `preparing`, `ready`, `failed` or `unavailable`. For Sokol, `ready` means the
-embedded engine can serve requests. Extra script readers can still be warming up.
-Sokol can serve on CPU while it prepares an accelerated backend. Vision may still need additional specialization after the
-first request, especially on a different OS build. Reading status does not wait for compilation.
+Choose `sokol` for the local multilingual reader, `native` for Apple Vision or `auto` for
+Vision plus Sokol when the language selection allows it. Call `profile` with `{}` on the same
+connection to check progress without waiting for compilation.
+
+| Field | What `ready` means |
+|---|---|
+| `ocr.sokol` | The embedded reader can serve requests. It can start on CPU while acceleration prepares. |
+| `ocr.sokol_packs` | Background preparation finished for the additional Core ML script readers. Check this separately for multilingual pages. |
+| `ocr.vision` | Vision completed preparation. It may still need additional work for a different OS build or request. |
+
+Each state can also be `cold`, `preparing`, `failed` or `unavailable`. The embedded reader's
+device and model revision appear in `ocr.active_device` and `ocr.model_step`.
 
 For a supported language, request `"engine":"sokol"` to require local Sokol output. Auto can
 return a provisional reading during Vision startup. Automatic masking always performs its separate

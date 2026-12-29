@@ -29,7 +29,9 @@ On a Mac, `cargo run` starts the app as part of your terminal: macOS then checks
 privacy permissions for the terminal, and there is no Info.plist or bundle id. That is fine for the dev harness, not
 for capture, permissions, notifications, hotkeys or `snapoleon://` links. For those:
 
-1. `brew install nasm` and the Xcode command line tools (`xcode-select --install`).
+1. Install the Xcode command line tools (`xcode-select --install`) and `brew install nasm`.
+   Packaging uses `python3` for the Sokol models and `rust-docs` for the standard library
+   license texts (`rustup component add rust-docs` on minimal toolchains).
 2. Once per Mac: `packaging/macos/make-signing-identity.sh`. It creates a local signing certificate, so builds keep
    one code signature and macOS keeps their permissions across rebuilds.
 3. `packaging/macos/bundle.sh --debug --install` builds, signs and installs `/Applications/Snapoleon.app`.

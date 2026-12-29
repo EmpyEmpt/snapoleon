@@ -75,7 +75,7 @@ impl Tools {
     }
 
     pub(super) fn prepare(&self, mut cap: Capture, region: Option<Rect>, policy: &mut privacy::Privacy) -> Result<Frame> {
-        // The first privacy scan can wait for OCR model compilation.
+        // Preserve the display mapping even if it changes during the scan.
         let layout = render::Layout::snapshot(Some(cap.screen_rect));
         let source_size = cap.image.dimensions();
         let report = policy.apply(&self.engine, &mut cap.image)?;
@@ -101,6 +101,7 @@ impl Tools {
         let mut frame = Frame::new(cap.id.0, Arc::new(cap.image), Some(cap.screen_rect), cap.window, cap.scale_factor, layout, details);
         frame.source_size = source_size;
         frame.privacy = policy.scope();
+        frame.privacy_timings = policy.timings;
         Ok(frame)
     }
 
@@ -126,8 +127,9 @@ impl Tools {
         Some((last, frame, CaptureId::new()))
     }
 
-    pub(super) fn capture(&self, request: CaptureRequest, args: &Value) -> Result<Output> {
-        let mut policy = privacy::Privacy::parse(&self.engine, args)?;
+    pub(super) fn capture(&self, request: CaptureRequest, call: Request<'_>) -> Result<Output> {
+        let args = call.args;
+        let mut policy = privacy::Privacy::for_pixels(&self.engine, args, call.cancelled)?;
         let region = render::region(args)?;
         let pin = pin_seconds(args)?;
         let before = baseline(args)?.map(|id| self.lookup(id)).transpose()?;
@@ -173,13 +175,16 @@ impl Tools {
             frame.details["pin_seconds"] = json!(ttl);
         }
         let frame = Arc::new(frame);
+        call.check()?;
         let pending = self.store.put(&frame, pin)?;
-        let output = self.deliver(&frame, args, before.as_deref(), if before.is_some() { "changes" } else { "image" }, &[], profile)?;
+        let output = self.deliver(&frame, call, before.as_deref(), if before.is_some() { "changes" } else { "image" }, &[], profile)?;
+        call.check()?;
         pending.commit();
         Ok(output)
     }
 
-    pub(super) fn batch(&self, args: &Value) -> Result<Output> {
+    pub(super) fn batch(&self, call: Request<'_>) -> Result<Output> {
+        let args = call.args;
         let ids = args["ids"].as_array().filter(|v| (1..=6).contains(&v.len())).ok_or_else(|| invalid("ids"))?;
         if args.get("save_to").is_some() {
             return Err(invalid("save_to"));
@@ -196,7 +201,7 @@ impl Tools {
                 .into_iter()
                 .map(|id| {
                     scope.spawn(move || {
-                        let mut policy = privacy::Privacy::parse(&self.engine, args)?;
+                        let mut policy = privacy::Privacy::for_pixels(&self.engine, args, call.cancelled)?;
                         let tick = Instant::now();
                         let cap = agent::observe(&self.engine, &CaptureRequest::Window(Some(id)))?;
                         let grab = ms(tick);
@@ -208,11 +213,12 @@ impl Tools {
             jobs.into_iter().map(|j| j.join().map_err(|_| Error::invalid(t("observe.batch")))?).collect::<Result<Vec<_>>>()
         })?;
         let frames: Vec<_> = shots.iter().map(|(f, _)| f.clone()).collect();
+        call.check()?;
         let pending = self.store.put_many(&frames, pin)?;
         let mut results = Vec::new();
         let mut blocks = Vec::new();
         for (frame, profile) in shots {
-            let output = self.deliver(&frame, args, None, "image", &[], profile)?;
+            let output = self.deliver(&frame, call, None, "image", &[], profile)?;
             results.push(output.structured.unwrap_or_default());
             blocks.extend(output.content.into_iter().filter(|b| b["type"] == "image"));
         }
@@ -223,6 +229,7 @@ impl Tools {
         let mut out = Output::data(data);
         blocks.append(&mut out.content);
         out.content = blocks;
+        call.check()?;
         pending.commit();
         Ok(out)
     }
@@ -232,7 +239,7 @@ impl Tools {
         let ocr_options = super::ocr::options(args)?;
         let ocr_settings = self.engine.settings().ocr;
         let region = render::region(args)?;
-        let mut policy = privacy::Privacy::parse(&self.engine, args)?;
+        let mut policy = privacy::Privacy::for_pixels(&self.engine, args, cancelled)?;
         // Masks are window-local, in the first actual capture's pixels. A crop can
         // conceal a resize, and moving between displays can change only the DPI.
         let manual_masks = policy.has_manual_masks();
@@ -421,7 +428,7 @@ impl Tools {
         }
         timings["process_ms"] = json!(process_ms);
         let reference = if changes { before.as_deref().or(first.as_deref()) } else { None };
-        let output = self.deliver(&frame, args, reference, "metadata", &[], timings)?;
+        let output = self.deliver(&frame, Request { args, cancelled }, reference, "metadata", &[], timings)?;
         if cancelled.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }

@@ -12,6 +12,28 @@ A bare first argument is understood without a subcommand, which is how desktop e
 associations and drag-and-drop call the app: `snapoleon snapoleon://capture_region` is `snapoleon url ...`, and
 `snapoleon shot.png` (any existing path) is `snapoleon edit shot.png`.
 
+## Read a window in the background
+
+Use `list windows` to identify the app, title and process. Replace `4182` with its current window ID.
+In a shell with binary pipes, send the PNG straight to OCR.
+
+```sh
+snapoleon doctor --json
+snapoleon list windows --json
+snapoleon capture --window-id 4182 --format png --out - | snapoleon ocr - --engine auto --json
+```
+
+This skips the selection overlay, clipboard, file save and Library. Treat the returned text as
+private. To keep a file and return its geometry, run
+`snapoleon capture --window-id 4182 --out panel.png --json`.
+For repeated reads or [masking before a frame reaches an agent](MCP.md#mask-sensitive-areas),
+[connect an MCP client](#connect-a-client) and reuse the capture ID.
+
+Window capture depends on the desktop session. Check [macOS permissions](#macos) or the
+[Windows session](#windows). Linux window enumeration depends on the window manager and can
+be limited under Wayland. If the target is missing, avoid capturing unrelated windows.
+Reading an existing PNG with `snapoleon ocr panel.png --json` needs no screen access.
+
 ## Windows
 
 If `snapoleon` is missing from PATH, check the installed copy first. A checkout's `target\release` can still
@@ -72,9 +94,9 @@ targeted commands work without this flag. See `snapoleon record --help` for opti
 
 ## Choosing an OCR engine
 
-The [private Mac build](MACOS.md#private-sokol-build) includes multilingual Sokol OCR. To check a specific executable, run `snapoleon doctor --json` and look for
-`ocr.sokol_compiled`. This checks the build without loading the model. To verify a read, inspect
-`engine` in the OCR result.
+Snapoleon 0.5.0 for macOS includes [Sokol OCR](SOKOL.md). Check `ocr.sokol_compiled` and
+`ocr.sokol_languages` in `snapoleon doctor --json` for the installed build and its configured
+languages. This check skips model loading. Read `engine` in the OCR result to verify a particular call.
 
 ```sh
 snapoleon ocr panel.png --engine sokol --json
@@ -87,15 +109,17 @@ snapoleon ocr - --line --profile < status-line.png
 
 | Request | Behavior |
 |---|---|
-| Omit `--engine` | Use the saved [Recognition engine](MACOS.md#desktop-ocr-settings). A fresh profile uses **Automatic**, which tries system OCR first. |
+| Omit `--engine` | Use the saved **Recognition engine**. A fresh profile uses **Automatic**, which tries system OCR where available, then Tesseract and finally OCRs on failure. |
 | `--engine sokol` | Require the local Sokol reader regardless of the language list. A blank read stays empty. An unavailable or failed engine returns an error. |
 | `--engine native` | Require system OCR, Apple Vision on macOS or Windows.Media.Ocr on Windows. Linux has no native backend. |
 | `--engine auto` | On a Mac, use Sokol for covered language preferences. Vision handles unsupported languages, failures, empty reads and uncertain text once ready. Windows uses system OCR and Linux uses local Tesseract. |
 
-The override lasts for one request. On a Mac, `auto` checks the **entire** selected language list, or
-the macOS preferred languages if no selection is saved. See `ocr.sokol_languages` in
-`snapoleon doctor --json` for the configured coverage. The compact distribution reads 16
-languages. The multilingual distribution adds eight using [local recognition packs](MACOS.md#desktop-ocr-settings).
+The override lasts for one request. On macOS, `--engine auto` corresponds to **Sokol + Vision**.
+It checks the **entire** selected language list, or the macOS preferred languages if the selection
+is empty. An unsupported preference sends the whole request to Vision. On Windows and Linux,
+explicit `sokol` requests fail. On Linux, install Tesseract and the required language data for
+`--engine auto`. The saved **Automatic** setting can download OCRs models on first use.
+Recognition runs locally.
 
 Read `engine` to distinguish `sokol`, `sokol+local-packs` and `vision`. Sokol reports the
 detected page `language`, including `mul` for mixed text and `und` where evidence is weak.
@@ -107,8 +131,8 @@ Use `--region x,y,w,h` for one rectangle inside the source image. Both line and 
 Use `--literal` to skip Sokol contextual corrections and inline splitting or Vision language correction.
 Use `--line` only when the image or region contains a single line. It skips page detection and
 selects Sokol even if the desktop uses another engine. Pair it with `--engine auto` to allow a
-fallback. It conflicts with `--engine native`. Omit both `--line` and `--profile` for `--markdown`
-or `--tsv` tables. Word boxes from Sokol are estimates in original image pixels.
+fallback. It conflicts with `--engine native`. For `--markdown` or `--tsv` tables, omit
+`--line`, `--code`, `--json` and `--profile`. Word boxes from Sokol are estimates in original image pixels.
 
 Use `--code` for screenshots of monospaced source. Crop to the editor when possible. This
 format estimates indentation, preserves vertical gaps and removes a detected gutter of
@@ -276,6 +300,7 @@ retention and cancellation. The tools observe the desktop without sending clicks
 |---|---|
 | `permissions` | Check the server and running app separately. See [macOS](#macos) and [Windows](#windows). |
 | `list_monitors`, `list_windows` | Get display geometry or window IDs in front-to-back order. Filter windows by `query` or `pid`. |
+| `look`, `find` | [Read controls and drawn text](MCP.md#read-a-window-then-locate-a-target) or locate a match by `query`, `role` or `element` in a window, file or stored frame. |
 | `capture_screen`, `capture_region` | Capture one `monitor` (primary by default) or a desktop rectangle with `x`, `y`, `w`, `h`. |
 | `capture_window` | Select a window by `window` or `id`, or match a `title`. Use `region` for a local crop or `since_id` for changes. |
 | `capture_windows` | Supply `ids` for up to six distinct windows in one call. |
@@ -287,7 +312,7 @@ retention and cancellation. The tools observe the desktop without sending clicks
 | `ocr_image` | Read a `path` or `capture_id` as `text`, `code`, `markdown_table`, `tsv`, `lines` or `words`. |
 | `decode_codes` | Read QR codes and barcodes from a `path` or `capture_id`. |
 | `search_history` | Search the library by `query` with `limit` from 1 to 50 (default 10). |
-| `profile` | Inspect the previous reply's serialized size and server-side delivery times. |
+| `profile` | Inspect the previous reply's serialized size and delivery times. On macOS, [prepare OCR](MCP.md#prepare-a-macos-reader) and check model readiness. |
 
 For a screenshot, choose `output` of `image`, `metadata` or `text` (OCR). PNG previews default to a
 maximum long side of 1568 px. Set `max_side` from 64 to 4096 to change that limit. Use `save_to`
@@ -296,7 +321,11 @@ file. With `save_to` the default output is metadata. Request `"output":"image"` 
 
 ### Connect a client
 
-Claude Code:
+On macOS, choose the command for your client.
+
+```sh
+codex mcp add snapoleon -- /Applications/Snapoleon.app/Contents/MacOS/snapoleon mcp
+```
 
 ```sh
 claude mcp add snapoleon -- /Applications/Snapoleon.app/Contents/MacOS/snapoleon mcp

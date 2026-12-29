@@ -4,40 +4,25 @@ Snapoleon needs macOS 14 Sonoma or newer, on Apple Silicon or Intel. This page i
 get a build that macOS treats as a real app, how to reset its privacy permissions, and how to look at the UI from a
 script or an agent. Users read [INSTALL.md](INSTALL.md).
 
-## Private Sokol build
+## Sokol OCR
 
-This branch enables the `sokol` feature of `snap-ocr` by default. Keep the matching private
-`sokol-ocr` checkout beside the Snapoleon workspace. Cargo resolves this path dependency even
-when preparing a build for another platform. The Snapoleon adapter runs only on macOS.
+Cargo fetches the pinned [Sokol OCR](https://github.com/EmpyEmpt/sokol-ocr) revision
+when resolving dependencies. A plain macOS build embeds the 16-language reader in
+the executable. The [bundle command](#build-run-install) also stages the Core ML
+readers for the other eight languages before signing. See [Sokol in Snapoleon](SOKOL.md)
+for language coverage and engine selection.
 
-Both trees are available from the private repository. Use a fresh directory.
+To check a local bundle without installing or opening a window, run its executable
+directly. Replace `panel.png` with an existing image.
 
 ```sh
-git clone --single-branch -b main https://github.com/EmpyEmpt/sokol-ocr.git sokol-ocr
-git clone --single-branch -b private/sokol-ocr https://github.com/EmpyEmpt/sokol-ocr.git snapoleon
-./sokol-ocr/tools/package-macos.sh snapoleon
+B=target/macos/Snapoleon.app/Contents/MacOS/snapoleon
+"$B" doctor --json
+"$B" ocr panel.png --engine sokol --profile
 ```
 
-The universal archive lands in `sokol-ocr/build`. It shares the standard application's
-identifier and preferences. The build script leaves the installed app and its permissions alone.
-Run the bundled `Contents/MacOS/snapoleon` directly for CLI and MCP preview work.
-
-```text
-snapoleon/Cargo.toml
-sokol-ocr/Cargo.toml
-sokol-ocr/training/alphabet.json
-sokol-ocr/models/probe.u8
-sokol-ocr/models/router.f32
-sokol-ocr/models/upright.f32
-sokol-ocr/models/language/
-sokol-ocr/models/sokol.bin
-sokol-ocr/models/sokol.mlpackage/
-```
-
-Use the complete sibling checkout, including its native sources and model assets. The two sets
-of weights and the alphabet must match. The [bundle command](#build-run-install) embeds the
-model. An installed copy needs neither the sibling tree nor a separate `sokol` executable.
-Snapoleon still requires **macOS 14 Sonoma or newer**. The standalone engine targets macOS 12.
+`ocr.sokol_languages` reports configured coverage. The OCR result shows which
+engine read the image. Reading a file requires no Screen Recording permission.
 
 ### Desktop OCR settings
 
@@ -58,13 +43,15 @@ process. See [per-request overrides](CLI.md#choosing-an-ocr-engine) for the CLI 
 The embedded model reads English, Russian, Spanish, French, German, Portuguese, Italian, Dutch,
 Turkish, Polish, Ukrainian, Vietnamese, Indonesian, Czech, Swedish and Romanian. The multilingual
 build includes separate Core ML readers for Chinese, Japanese, Korean, Arabic, Hindi, Bengali,
-Thai and Hebrew. These reader packages are loaded only when selected. The first call can take
-several seconds. A configured language indicates coverage, not a quality guarantee.
+Thai and Hebrew. The app and MCP server can prepare those readers in the background
+when Sokol is selected. The first read may still take several seconds.
 
-For a source build, set `SNAPOLEON_SOKOL_PACKS` to the absolute pack directory before starting
-the process. A packaged copy looks in `Contents/Resources/SokolPacks`. Set the variable to an
-empty value to run only the embedded weights. A whole-image multilingual read also checks
-rotated and stacked text. Set `SNAPOLEON_SOKOL_ANGLES=0` to disable this, or `=1` to enable it
+A packaged copy looks in `Contents/Resources/SokolPacks`. To use another trusted pack
+directory or supply one to a bare executable, set `SNAPOLEON_SOKOL_PACKS` to its absolute
+path before starting the process. An explicit empty value selects only the embedded weights.
+
+A whole-image multilingual read also checks rotated and stacked text.
+Set `SNAPOLEON_SOKOL_ANGLES=0` to disable this, or `=1` to enable it
 in an embedded build. Incremental, literal and single-line requests retain their original
 geometry. These choices do not change the separate privacy scan.
 
@@ -109,13 +96,16 @@ the bundle below whenever capture, permissions, notifications, hotkeys or URL ha
 ```sh
 xcode-select --install                     # C toolchain, codesign
 brew install nasm                          # assembly in the codec and crypto dependencies
+python3 --version                          # required for the macOS packaging tools
 rustup update stable                       # Rust 1.95 or newer
-packaging/macos/make-signing-identity.sh   # once per Mac; asks for your password to trust the certificate
+rustup component add rust-docs             # standard library license texts for the bundle
+SNAPOLEON_SIGN_IDENTITY=- packaging/macos/bundle.sh   # local ad hoc build, no install
 ```
 
-`make-signing-identity.sh` creates a self-signed code-signing certificate, "Snapoleon Local Signing", in your login
-keychain. It is only trusted on this Mac; it does not make a build distributable. If `codesign` later asks for keychain
-access, choose Always Allow.
+For repeated local installs, the optional `packaging/macos/make-signing-identity.sh` creates
+“Snapoleon Local Signing” in your login keychain. It asks for your password to trust the certificate on
+this Mac. A stable identity helps preserve macOS privacy grants across rebuilds. It does not provide
+Apple notarization. Verify any keychain prompt before allowing access.
 
 ## Build, run, install
 
@@ -138,6 +128,14 @@ The new bundle is `target/side/macos/Snapoleon.app`. A separate installed copy
 in `/Applications` does not block the build. An active MCP server at the build
 path prevents replacement even with `--run --restart-running`.
 
+The local bundle and the universal release both use `packaging/macos/stage-sokol.sh`.
+It finds Sokol in Cargo's locked dependency graph and stages the reader files,
+`SokolBuild.json` and `Notices/` under `Contents/Resources` before signing. Leave
+`SNAPOLEON_SOKOL_PACKS` unset for all 24 languages. To override the bundled
+readers, set it to a pack directory accepted by the pinned Sokol release.
+For a smaller build with the 16 embedded languages,
+use `SNAPOLEON_SOKOL_PACKS= packaging/macos/bundle.sh --debug`.
+
 `bundle.sh` signs with `$SNAPOLEON_SIGN_IDENTITY`, else "Snapoleon Local Signing" when it exists, else ad-hoc (with a
 warning: permissions then have to be granted again after every build). It always signs with the hardened runtime and
 `packaging/macos/entitlements.plist`, like a release, and builds with `MACOSX_DEPLOYMENT_TARGET=14.0`.
@@ -154,24 +152,21 @@ packaging/macos/bundle.sh --install --restart-running
 
 `--restart-running` allows `snapoleon quit` over IPC. **Unsaved work can be lost**
 because this bypasses the editor and step guide confirmation dialogs. The installer
-verifies the executable path and waits for that GUI process to exit. A different
-running copy or a GUI that stays open blocks replacement. An install restarts a
-previously running GUI with `--background`. A closed app stays closed. Adding `--run`
-explicitly opens the resulting app in the foreground.
+uses the GUI's IPC reply and `lsof` to check that its PID has the target executable
+loaded. A running copy from an earlier swap can report the same path while using
+a different file. The installer stops before replacement if the check fails, the
+GUI takes longer than 30 seconds to exit after acknowledging the quit request,
+or another GUI answers IPC when the old one exits.
+An install restarts a previously running GUI with `--background`. A closed app stays
+closed. Adding `--run` explicitly opens the resulting app in the foreground.
 
 An install leaves existing `snapoleon mcp` processes running. Reconnect your client
-to use the updated binary. LaunchServices gets `open -n` only after the IPC check,
-so a stale MCP worker cannot absorb a fresh launch.
+to use the updated binary. When no GUI answers IPC, the launcher requests a new
+instance with `open -n` to avoid LaunchServices error `-600` from an old worker.
+After launch the installer checks that the responding GUI has loaded the new executable.
 The installer unregisters the build copy and a mounted
 `/Volumes/Snapoleon` DMG from LaunchServices, so only `/Applications/Snapoleon.app` answers to `app.snapoleon`
 (`open -b`, `snapoleon://` links, notifications and System Settings otherwise pick whichever copy they saw last).
-
-With the private Sokol checkout, `bundle.sh` includes the model step, alphabet and
-dependency notices in `Contents/Resources/SokolBuild.json` and `Contents/Resources/Notices/`.
-Set `SNAPOLEON_SOKOL_PACKS` to a trusted directory containing the complete reader set
-and their source notices to bundle them under `Contents/Resources/SokolPacks/` before signing.
-The running app uses that directory unless an explicit environment value overrides it.
-An empty value disables automatic loading.
 
 The app is a single instance and owns the global hotkeys. Run one copy at a time; a second launch hands its
 arguments to the first and exits.

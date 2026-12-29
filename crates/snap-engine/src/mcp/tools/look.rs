@@ -54,9 +54,9 @@ impl Tools {
         let mut profile = json!({});
         let replay = args.get("capture_id").is_some() || args.get("path").is_some();
         let mut frame = if replay {
-            self.source(args)?
+            self.source(Request { args, cancelled })?
         } else {
-            let mut policy = privacy::Privacy::parse(&self.engine, args)?;
+            let mut policy = privacy::Privacy::for_pixels(&self.engine, args, cancelled)?;
             let grab = Instant::now();
             let cap = agent::observe(&self.engine, &target(args)?)?;
             profile["grab_ms"] = json!(ms(grab));
@@ -180,6 +180,7 @@ impl Tools {
         };
         data["coordinates"] = frame.coordinates(source, preview.as_ref());
         if args["profile"] == true {
+            frame.privacy_timings.profile(args, &mut profile);
             profile["total_ms"] = json!(ms(start));
             data["profile"] = profile;
         }

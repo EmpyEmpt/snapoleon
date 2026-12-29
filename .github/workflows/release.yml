@@ -153,6 +153,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+          components: rust-docs
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-macos
@@ -176,6 +177,11 @@ jobs:
             target/aarch64-apple-darwin/release/snapoleon \
             target/x86_64-apple-darwin/release/snapoleon
           lipo -info target/release/snapoleon
+      - name: Stage Sokol readers and notices before signing
+        run: |
+          packaging/macos/stage-sokol.sh "$PWD/target/sokol-resources" aarch64-apple-darwin x86_64-apple-darwin
+          sed -i '' 's/^# macos-resources = /resources = /' packaging/Packager.toml
+          grep -q '^resources = ' packaging/Packager.toml
       - name: Install cargo-packager
         run: cargo install cargo-packager --locked --version "$CARGO_PACKAGER_VERSION"
       # cargo-packager 0.11 signs only when its config has macos.signing-identity (it does not read
@@ -206,6 +212,9 @@ jobs:
       - name: Verify the app signature
         run: |
           app=target/packager/Snapoleon.app
+          for item in SokolPacks SokolBuild.json Notices; do
+            diff -r "target/sokol-resources/$item" "$app/Contents/Resources/$item"
+          done
           codesign --verify --strict --deep --verbose=2 "$app"
           codesign -dv "$app" 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
           grep -q '^Identifier=app.snapoleon$' "$RUNNER_TEMP/codesign.txt"

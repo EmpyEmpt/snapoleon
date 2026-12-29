@@ -1,5 +1,11 @@
 //! Per-request masking in full-resolution source pixels, before any crop or resampling.
 
+#[cfg(target_os = "macos")]
+mod vision;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use snap_core::{
@@ -11,6 +17,11 @@ use snap_core::{
 use crate::Engine;
 
 const MAX_MASKS: usize = 128;
+
+fn uses_vision(settings: &snap_core::settings::OcrSettings) -> bool {
+    use snap_core::settings::OcrEngine;
+    cfg!(target_os = "macos") && matches!(settings.engine, OcrEngine::Auto | OcrEngine::Native)
+}
 
 pub(super) fn schema() -> Value {
     let pos = json!({ "type": "integer", "minimum": 0, "maximum": i32::MAX });
@@ -53,8 +64,29 @@ struct Mask {
     h: u32,
 }
 
-#[derive(Default)]
-pub(super) struct Privacy {
+fn failed() -> Error {
+    Error::Policy(t("mcp.privacy.failed").into_owned())
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Timings {
+    prepare_ms: f64,
+    scan_ms: f64,
+}
+
+impl Timings {
+    pub(super) fn profile(self, args: &Value, profile: &mut Value) {
+        // Replaying an already masked capture performs no new scan.
+        if args["privacy"]["auto"] == true {
+            profile["privacy_prepare_ms"] = json!(self.prepare_ms);
+            profile["privacy_scan_ms"] = json!(self.scan_ms);
+        }
+    }
+}
+
+pub(super) struct Privacy<'a> {
+    cancelled: &'a AtomicBool,
+    pub(super) timings: Timings,
     kinds: Vec<RedactKind>,
     manual: Vec<Rect>,
     detected: Vec<Rect>,
@@ -74,19 +106,42 @@ impl Scope {
     }
 }
 
-impl Privacy {
+impl<'a> Privacy<'a> {
     pub(super) fn scope(&self) -> Option<Scope> {
         self.enabled().then(|| Scope { kinds: self.kinds.clone(), manual: self.manual.clone() })
     }
 
-    pub(super) fn parse(engine: &Engine, args: &Value) -> Result<Self> {
-        let Some(value) = args.get("privacy") else { return Ok(Self::default()) };
+    pub(super) fn for_pixels(engine: &Engine, args: &Value, cancelled: &'a AtomicBool) -> Result<Self> {
+        let mut policy = Self::parse(engine, args, cancelled)?;
+        policy.prepare(engine)?;
+        Ok(policy)
+    }
+
+    // Keep a cold Vision compile off the capture path. Metadata-only
+    // accessibility inspection has no pixels to scan and skips this step.
+    pub(super) fn prepare(&mut self, engine: &Engine) -> Result<()> {
+        if !self.kinds.is_empty() {
+            let start = Instant::now();
+            let settings = engine.settings().ocr;
+            if uses_vision(&settings) && !snap_ocr::wait_for_vision(&settings, std::time::Duration::from_secs(1), self.cancelled)? {
+                return Err(Error::Policy(t("mcp.privacy.preparing").into_owned()));
+            }
+            self.timings.prepare_ms = super::tools::ms(start);
+        }
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    }
+
+    pub(super) fn parse(engine: &Engine, args: &Value, cancelled: &'a AtomicBool) -> Result<Self> {
+        let mut policy = Self { cancelled, timings: Timings::default(), kinds: vec![], manual: vec![], detected: vec![] };
+        let Some(value) = args.get("privacy") else { return Ok(policy) };
         let invalid = || Error::invalid(t("mcp.privacy.invalid"));
         let options = value.as_object().ok_or_else(invalid)?;
         if options.keys().any(|key| !matches!(key.as_str(), "masks" | "auto")) {
             return Err(invalid());
         }
-        let mut policy = Self::default();
         if let Some(value) = options.get("masks") {
             let masks = value.as_array().filter(|v| (1..=MAX_MASKS).contains(&v.len())).ok_or_else(invalid)?;
             for item in masks {
@@ -137,10 +192,22 @@ impl Privacy {
         self.check_bounds(image.width(), image.height())?;
         self.detected.clear();
         if !self.kinds.is_empty() {
-            let failed = || Error::Policy(t("mcp.privacy.failed").into_owned());
+            let start = Instant::now();
             // The caller's recognition engine and single-line hint apply only to
             // the already masked result. Always scan the entire original here.
-            let ocr = snap_ocr::recognize_private(image, &engine.settings().ocr).map_err(|_| failed())?;
+            let settings = engine.settings().ocr;
+            #[cfg(target_os = "macos")]
+            let ocr = if uses_vision(&settings) {
+                vision::scan(image, settings, self.cancelled)?
+            } else {
+                snap_ocr::recognize_private(image, &settings).map_err(|_| failed())?
+            };
+            #[cfg(not(target_os = "macos"))]
+            let ocr = snap_ocr::recognize_private(image, &settings).map_err(|_| failed())?;
+            self.timings.scan_ms += super::tools::ms(start);
+            if self.cancelled.load(Ordering::Acquire) {
+                return Err(Error::Cancelled);
+            }
             if ocr.provisional {
                 return Err(failed());
             }

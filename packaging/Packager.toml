@@ -9,12 +9,12 @@
 name = "snapoleon"
 product-name = "Snapoleon"
 identifier = "app.snapoleon"
-version = "0.4.0" # the release workflow writes the Cargo.toml version here, after checking it matches the tag
-description = "Screenshots, screen recording, OCR and sharing in one small Rust app"
+version = "0.5.0" # the release workflow writes the Cargo.toml version here, after checking it matches the tag
+description = "Screen capture, local OCR and recording for people and agents"
 long-description = """
-Snapoleon is a screenshot, screen recording, OCR and sharing tool written entirely in Rust.
-One hotkey selects a region and opens an instant toolbar; pipelines, destinations, a CLI and an
-MCP server sit behind it for people who want them. Private by default, with self-hostable links.
+Capture a window, search its text and watch for changes from an MCP client or the command line.
+Use the desktop app to annotate a screenshot, record a walkthrough or find a previous capture.
+Recognition runs locally. Sharing is optional and can use your own server.
 """
 homepage = "https://github.com/EmpyEmpt/snapoleon"
 authors = ["The Snapoleon contributors"]
@@ -27,6 +27,8 @@ category = "GraphicsAndDesign"
 out-dir = "../target/packager"
 binaries-dir = "../target/release"
 binaries = [{ path = "snapoleon", main = true }]
+# The macOS release job enables this mapping after staging the locked OCR readers.
+# macos-resources = [{ src = "../target/sokol-resources", target = "" }]
 
 icons = [
   "../assets/brand/snapoleon-32.png",

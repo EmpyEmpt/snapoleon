@@ -161,6 +161,7 @@ enum Preparation {
 #[derive(Serialize)]
 struct PreparationStatus {
     sokol: Preparation,
+    sokol_packs: Preparation,
     #[serde(skip_serializing_if = "Option::is_none")]
     active_device: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -174,11 +175,13 @@ struct PreparationStatus {
 pub fn preparation_status() -> impl Serialize {
     #[cfg(all(target_os = "macos", feature = "sokol"))]
     let (sokol, active_device) = platform::sokol::preparation();
+    #[cfg(all(target_os = "macos", feature = "sokol"))]
+    let sokol_packs = platform::sokol::pack_preparation();
     #[cfg(not(all(target_os = "macos", feature = "sokol")))]
-    let (sokol, active_device) = (Preparation::Unavailable, None);
+    let (sokol, active_device, sokol_packs) = (Preparation::Unavailable, None, Preparation::Unavailable);
     let work = warmup();
     let vision = if work.pending.is_some() { Preparation::Preparing } else { work.state };
-    PreparationStatus { sokol, active_device, model_step: sokol_model_step(), vision }
+    PreparationStatus { sokol, sokol_packs, active_device, model_step: sokol_model_step(), vision }
 }
 
 // Settings changes replace delayed work. Explicit requests can wake that worker
@@ -251,8 +254,9 @@ pub fn prepare_mcp(settings: &OcrSettings, backend: OcrBackend) -> Result<()> {
     if backend != OcrBackend::Native {
         #[cfg(all(target_os = "macos", feature = "sokol"))]
         {
-            platform::sokol::persistent(backend == OcrBackend::Sokol || sokol_supports_languages(&settings.languages))?;
-            if backend == OcrBackend::Sokol {
+            let selected = backend == OcrBackend::Sokol || sokol_supports_languages(&settings.languages);
+            platform::sokol::persistent(selected)?;
+            if selected {
                 platform::sokol::prepare_packs(true);
             }
         }
@@ -263,6 +267,31 @@ pub fn prepare_mcp(settings: &OcrSettings, backend: OcrBackend) -> Result<()> {
         queue_vision(Some(&settings.languages), true)?;
     }
     Ok(())
+}
+
+/// Join the same accurate, blank-image preparation as an explicit native
+/// request. A timed-out caller leaves only that shared preparation running.
+pub fn wait_for_vision(settings: &OcrSettings, timeout: Duration, cancelled: &std::sync::atomic::AtomicBool) -> Result<bool> {
+    if !cfg!(target_os = "macos") {
+        return Err(Error::unsupported(t("ocr.error.prepare_unsupported")));
+    }
+    let start = Instant::now();
+    queue_vision(Some(&settings.languages), true)?;
+    let mut work = warmup();
+    while work.pending.is_some() || work.state == Preparation::Preparing {
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        let left = timeout.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        (work, _) = VISION_CHANGED.wait_timeout(work, left.min(Duration::from_millis(25))).unwrap_or_else(|e| e.into_inner());
+    }
+    if work.state != Preparation::Ready {
+        return Err(Error::Policy(t("mcp.privacy.failed").into_owned()));
+    }
+    Ok(true)
 }
 
 fn queue_warmup(s: &OcrSettings, enabled: bool) {
@@ -277,7 +306,14 @@ fn queue_warmup(s: &OcrSettings, enabled: bool) {
         tracing::debug!("Sokol OCR warm-up: {e}");
     }
     #[cfg(all(target_os = "macos", feature = "sokol"))]
-    platform::sokol::prepare_packs(enabled && OcrBackend::saved(s) == OcrBackend::Sokol);
+    platform::sokol::prepare_packs(
+        enabled
+            && match OcrBackend::saved(s) {
+                OcrBackend::Sokol => true,
+                OcrBackend::Auto => sokol_supports_languages(&s.languages),
+                _ => false,
+            },
+    );
     if let Err(e) = queue_vision(vision.then_some(s.languages.as_slice()), false) {
         tracing::debug!("text recognition warm-up: {e}");
     }

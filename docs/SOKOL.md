@@ -1,21 +1,20 @@
-# Sokol private preview on Mac
+# Sokol OCR in Snapoleon
 
-Sokol reads text, estimates its position and identifies languages on this Mac. The reader
-and its models run locally. Try a saved screenshot first. You can check the result without
-granting screen access, opening the desktop app or changing your preferences.
+Snapoleon 0.5.0 for macOS 14 or later includes [Sokol OCR](https://github.com/EmpyEmpt/sokol-ocr).
+It reads screenshots locally, labels languages and returns the positions of text. Use
+`--engine sokol` for one read or [choose Sokol OCR in Settings](#choose-the-local-reader-in-the-app)
+for the desktop and new agent requests. A fresh profile tries Apple Vision first.
 
-The [private build](MACOS.md#private-sokol-build) requires macOS 14+ and shares the regular
-app’s settings. Only one GUI instance runs at a time. Reconnect MCP after updates.
+For agents, [read a file](#read-a-file-from-an-agent) or [follow one background window](#observe-a-window-from-an-agent).
+On Windows and Linux use the [platform OCR options](CLI.md#choosing-an-ocr-engine).
 
 ## Check your copy with a saved image
 
-Unzip the preview. In Terminal, start in the folder containing the extracted
-`Snapoleon.app` and replace `panel.png` with the path to your screenshot. A panel with
-labels in two languages makes it easy to check both the text and the language tags.
+Replace `panel.png` with an existing screenshot. This works without opening a window, granting
+screen access or changing preferences. Use the installed app directly to check the exact build.
 
 ```sh
-APP="$PWD/Snapoleon.app"
-SNAP="$APP/Contents/MacOS/snapoleon"
+SNAP=/Applications/Snapoleon.app/Contents/MacOS/snapoleon
 "$SNAP" doctor --json
 "$SNAP" ocr panel.png --engine sokol --profile
 ```
@@ -23,16 +22,16 @@ SNAP="$APP/Contents/MacOS/snapoleon"
 In the doctor report, `exe` identifies this command and `app.exe` identifies a running desktop
 copy if present. Look for `ocr.sokol_compiled: true` and count the codes in `ocr.sokol_languages`.
 
-| [Mac package](MACOS.md#desktop-ocr-settings) | Recognition languages |
+| [Reader](MACOS.md#desktop-ocr-settings) | Recognition languages |
 |---|---|
 | Embedded model (16) | English, Russian, Spanish, French, German, Portuguese, Italian, Dutch, Turkish, Polish, Ukrainian, Vietnamese, Indonesian, Czech, Swedish, Romanian |
-| Multilingual (24) | All 16 plus Chinese, Japanese, Korean, Arabic, Hindi, Bengali, Thai and Hebrew through local Core ML packs |
+| macOS app (24) | All 16 plus Chinese, Japanese, Korean, Arabic, Hindi, Bengali, Thai and Hebrew through local Core ML packs |
 
-The `-world.zip` build includes the extra readers inside the app. Keep the bundle together.
-If you see only 16 languages, check the selected app path and whether
-`SNAPOLEON_SOKOL_PACKS` overrides the bundle. An empty override disables the packs.
-Doctor reports configured coverage without loading the models. Read an image in a language
-you need to check recognition. First use can take several seconds.
+The [macOS bundle](MACOS.md#sokol-ocr) carries the extra readers in `Contents/Resources/SokolPacks`.
+Keep the app together. If doctor reports 16 languages, check whether you ran a bare executable
+or set `SNAPOLEON_SOKOL_PACKS`. An empty override disables the packs. Doctor reports configured
+coverage without loading the models. Try an image in the language you need. First use can take
+several seconds.
 
 ### Read the JSON
 
@@ -71,6 +70,56 @@ or spurious words.
 the formatted text with the original lines. Use `--tsv` or `--markdown` on a visible grid
 without `--line` or `--profile`. A table request exits with status 1 if no grid is found.
 
+## Read a file from an agent
+
+[Connect the MCP server](CLI.md#connect-a-client) using the installed app’s executable and
+the single argument `mcp`. Reconnect after upgrading. Use these tools on the same connection
+with a non-sensitive local image. Replace `FRAME` with the `capture_id` returned by `look`.
+
+```text
+profile({"prepare_ocr":"sokol"})
+look({"path":"/path/panel.png","engine":"sokol"})
+ocr_image({"capture_id":"FRAME","engine":"sokol","format":"lines","profile":true})
+find({"capture_id":"FRAME","query":"Export","crop":true})
+```
+
+[Preparation](MCP.md#prepare-a-macos-reader) runs in the background. Check `profile({})` for
+`ocr.sokol` and `ocr.sokol_packs`. File calls use pixels alone. The client receives the returned
+text and any requested crop. Use `"format":"code"` for source code or `"format":"words"` for
+estimated word positions.
+
+## Observe a window from an agent
+
+Call `permissions({})` and `list_windows({})`. Verify the app, PID and title.
+Replace `3812` with its window ID and `FRAME` with the first `look` reply’s `capture_id`.
+
+Use a non-sensitive window for this example. Metadata includes text. For private areas add
+[privacy masks](MCP.md#mask-sensitive-areas) to **each fresh capture**, including the first.
+For example, `"privacy":{"masks":[{"x":30,"y":50,"w":220,"h":40}]}` covers a rectangle in
+window pixels. Adjust it to your source. Masked lookups skip Accessibility.
+Automatic masking uses a separate recognizer, even with `"engine":"sokol"`.
+The [redaction guide](CLI.md#ocr-in-redaction-pipelines) covers saved and shared outputs.
+
+```text
+look({"window":3812,"engine":"sokol"})
+find({"capture_id":"FRAME","query":"Export","engine":"sokol","crop":true})
+look({"window":3812,"since":"FRAME","changes_only":true,"engine":"sokol"})
+watch_window({"window":3812,"engine":"sokol","wait_for":{"text":"Done","stable_ms":300},"timeout_ms":15000})
+```
+
+- [Look and find](MCP.md#read-a-window-then-locate-a-target) combine OCR and accessible
+  controls without sending input. `find` reuses the saved frame here. Check `source`, `ambiguous`,
+  `truncated` and `estimated` before trusting a location. `since` compares a fresh view to that frame.
+- [Watch](MCP.md#choose-a-watch-condition) samples one window for up to 60 seconds. Check
+  `watch.matched` and `watch.timed_out` even if a frame came back. After completion,
+  `stop_watch({"id":3812})` releases the stream. To interrupt a running call,
+  [cancel its request ID](MCP.md#cancel-an-active-watch).
+- [Live streams](MCP.md#live-frames-and-permissions) require Screen Recording for the host.
+  Native controls need Accessibility. Ordinary screenshots can use a permitted running app.
+  A continuous Sokol watch can reuse unchanged lines and reread changed areas. Set
+  `"profile":true` and inspect `profile.incremental` when present. A blink between samples
+  can still go unseen.
+
 ## Choose the local reader in the app
 
 Select **Settings → Text and AI → Text recognition → Recognition engine → Sokol OCR**.
@@ -81,6 +130,8 @@ The default **Automatic** tries Apple Vision first. **Sokol + Vision** and the
 [CLI](CLI.md#choosing-an-ocr-engine) option `--engine auto` try Sokol if all preferred
 languages are supported. Vision can handle uncertain, empty or failed reads. Treat
 `provisional: true` as tentative. Use `--engine native` to request Vision directly.
+
+![Sokol OCR selected in Text and AI with 24 languages detected automatically](images/sokol-settings.png)
 
 ## Find and select text on screen
 
@@ -131,48 +182,3 @@ choose **Translation**. The initial preview stays local.
 - In [**Masks**](APP.md#recording-search-and-privacy), draw covers and **Set position here** at
   another time. Covers move linearly between positions. **Export silent copy** leaves the
   original intact. Review the copy before sharing.
-
-## Read a file from an agent
-
-For [MCP over stdio](CLI.md#connect-a-client), set the client’s command to the absolute path
-of `Contents/MacOS/snapoleon` inside the preview and its argument to `mcp`. Here are tool
-calls for the same session. Replace the path with a non-sensitive local image.
-
-```text
-profile({"prepare_ocr":"sokol"})
-ocr_image({"path":"/path/panel.png","engine":"sokol","format":"lines","profile":true})
-find({"path":"/path/panel.png","query":"Export","engine":"sokol","crop":true})
-```
-
-Preparation runs in the background. Check `profile({})` for the reader’s status. File calls
-use pixels alone. The client receives the returned text and any requested crop.
-
-## Observe a window from an agent
-
-Call `permissions({})` and `list_windows({})`. Verify the app, PID and title.
-Replace `3812` with its window ID and `FRAME` with the first `look` reply’s `capture_id`.
-
-Use a non-sensitive window for this example. Metadata includes text. For private areas add
-[privacy masks](MCP.md#mask-sensitive-areas) to **each fresh capture**, including the first.
-For example, `"privacy":{"masks":[{"x":30,"y":50,"w":220,"h":40}]}` covers a rectangle in
-window pixels. Adjust it to your source. Masked lookups skip Accessibility.
-
-```text
-look({"window":3812,"engine":"sokol"})
-find({"capture_id":"FRAME","query":"Export","engine":"sokol","crop":true})
-look({"window":3812,"since":"FRAME","changes_only":true,"engine":"sokol"})
-watch_window({"window":3812,"engine":"sokol","wait_for":{"text":"Done","stable_ms":300},"timeout_ms":15000})
-```
-
-- [Look and find](MCP.md#read-a-window-then-locate-a-target) combine OCR and accessible
-  controls without sending input. `find` reuses the saved frame here. Check `source`, `ambiguous`,
-  `truncated` and `estimated` before trusting a location. `since` compares a fresh view to that frame.
-- [Watch](MCP.md#choose-a-watch-condition) samples one window for up to 60 seconds. Check
-  `watch.matched` and `watch.timed_out` even if a frame came back. After completion,
-  `stop_watch({"id":3812})` releases the stream. To interrupt a running call,
-  [cancel its request ID](MCP.md#cancel-an-active-watch).
-- [Live streams](MCP.md#live-frames-and-permissions) require Screen Recording for the host.
-  Native controls need Accessibility. Ordinary screenshots can use a permitted running app.
-  A continuous Sokol watch can reuse unchanged lines and reread changed areas. Set
-  `"profile":true` and inspect `profile.incremental` when present. A blink between samples
-  can still go unseen.

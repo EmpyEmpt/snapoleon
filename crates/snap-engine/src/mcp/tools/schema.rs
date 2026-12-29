@@ -41,9 +41,14 @@ pub(in crate::mcp) fn definitions() -> Vec<Value> {
     TOOLS.iter().map(|&(name, build)| tool(name, build())).collect()
 }
 
+pub(in crate::mcp) struct Validated {
+    pub name: &'static str,
+    pub uses_ocr: bool,
+}
+
 /// Check the advertised input before dispatch, including before a watch takes a worker slot.
 /// Cache each tool independently so a first capture need not build unrelated schemas.
-pub(in crate::mcp) fn validate(name: &str, args: &Value) -> Result<()> {
+pub(in crate::mcp) fn validate(name: &str, args: &Value) -> Result<Validated> {
     static INPUTS: [OnceLock<Value>; TOOLS.len()] = [const { OnceLock::new() }; TOOLS.len()];
     let index = TOOLS.iter().position(|&(tool, _)| tool == name).ok_or_else(|| invalid("name"))?;
     let schema = INPUTS[index].get_or_init(TOOLS[index].1);
@@ -109,7 +114,9 @@ pub(in crate::mcp) fn validate(name: &str, args: &Value) -> Result<()> {
         }
         super::ocr::options(args)?;
     }
-    Ok(())
+    // Automatic masking runs its own accurate OCR scan, even for image
+    // and metadata replies. It must not block the protocol reader.
+    Ok(Validated { name: TOOLS[index].0, uses_ocr: reads_text || args["privacy"]["auto"] == true })
 }
 
 // The subset used by this registry. Recursion follows the bounded schema, never an arbitrary input tree.

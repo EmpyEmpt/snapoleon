@@ -60,6 +60,18 @@ impl Output {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Request<'a> {
+    args: &'a Value,
+    cancelled: &'a AtomicBool,
+}
+
+impl Request<'_> {
+    fn check(&self) -> Result<()> {
+        if self.cancelled.load(Ordering::Acquire) { Err(Error::Cancelled) } else { Ok(()) }
+    }
+}
+
 pub(super) struct Tools {
     engine: Engine,
     store: Arc<Store>,
@@ -68,7 +80,7 @@ pub(super) struct Tools {
     permission_hint: parking_lot::Mutex<Option<(Instant, bool)>>,
 }
 
-fn ms(start: Instant) -> f64 {
+pub(super) fn ms(start: Instant) -> f64 {
     (start.elapsed().as_secs_f64() * 1_000_000.).round() / 1000.
 }
 fn invalid(name: &str) -> Error {
@@ -150,6 +162,7 @@ impl Tools {
             return Err(invalid("arguments"));
         }
         let start = Instant::now();
+        let request = Request { args, cancelled };
         match name {
             "list_monitors" => list_monitors(),
             "list_windows" => self.list_windows(args),
@@ -159,24 +172,24 @@ impl Tools {
                     Some(m) => m.as_u64().ok_or_else(|| invalid("monitor"))? as usize,
                     None => snap_capture::monitors()?.iter().find(|m| m.is_primary).map_or(0, |m| m.index),
                 };
-                self.capture(CaptureRequest::Monitor(monitor), args)
+                self.capture(CaptureRequest::Monitor(monitor), request)
             }
-            "capture_window" => self.capture(target(args)?, args),
+            "capture_window" => self.capture(target(args)?, request),
             "capture_region" => {
                 let v = |k: &str| args[k].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| invalid(k));
                 let (x, y, w, h) = (v("x")?, v("y")?, v("w")?, v("h")?);
                 if w <= 0 || h <= 0 || x.checked_add(w).is_none() || y.checked_add(h).is_none() {
                     return Err(invalid("region"));
                 }
-                self.capture(CaptureRequest::Rect(Rect::new(x, y, w as u32, h as u32)), args)
+                self.capture(CaptureRequest::Rect(Rect::new(x, y, w as u32, h as u32)), request)
             }
-            "capture_windows" => self.batch(args),
+            "capture_windows" => self.batch(request),
             "watch_window" => self.watch_window(args, cancelled),
             "stop_watch" => {
                 let id = args["id"].as_u64().ok_or_else(|| invalid("id"))?;
                 Ok(Output::data(json!({"id":id,"stopped":self.streams.stop(id)})))
             }
-            "inspect_window" => self.inspect_window(args),
+            "inspect_window" => self.inspect_window(request),
             "look" | "find" => self.look(args, cancelled),
             "pin_capture" => {
                 let ttl = flag(args, "pin", true)?.then(|| number(args, "ttl_seconds", 1, 3600, 600)).transpose()?;
@@ -185,20 +198,21 @@ impl Tools {
             "diff_captures" => {
                 let before = self.lookup(required(args, "before_id")?)?;
                 let after = self.lookup(required(args, "after_id")?)?;
-                self.deliver(&after, args, Some(&before), "changes", &[], json!({"lookup_ms":ms(start)}))
+                self.deliver(&after, request, Some(&before), "changes", &[], json!({"lookup_ms":ms(start)}))
             }
-            "ocr_image" => self.ocr_image(args),
-            "decode_codes" => self.decode_codes(args),
+            "ocr_image" => self.ocr_image(request),
+            "decode_codes" => self.decode_codes(request),
             "search_history" => self.search_history(args),
             "get_capture" => {
-                let frame = self.masked_source(self.lookup(stored_id(args)?)?, args)?;
-                self.deliver(&frame, args, None, "image", &[], json!({"lookup_ms":ms(start)}))
+                let frame = self.masked_source(self.lookup(stored_id(args)?)?, request)?;
+                self.deliver(&frame, request, None, "image", &[], json!({"lookup_ms":ms(start)}))
             }
             other => Err(Error::NotFound(other.to_string())),
         }
     }
 
-    fn source(&self, args: &Value) -> Result<Arc<Frame>> {
+    fn source(&self, call: Request<'_>) -> Result<Arc<Frame>> {
+        let args = call.args;
         let frame = match (args.get("path"), args.get("capture_id")) {
             (Some(_), None) => {
                 let img = snap_image::encode::load(Path::new(required(args, "path")?))?;
@@ -209,12 +223,12 @@ impl Tools {
             (None, Some(_)) => self.lookup(required(args, "capture_id")?)?,
             _ => return Err(Error::invalid(t("mcp.error.needs_source"))),
         };
-        self.masked_source(frame, args)
+        self.masked_source(frame, call)
     }
 
     // A masked view never fills or reads the unmasked frame's OCR or preview cache.
-    fn masked_source(&self, frame: Arc<Frame>, args: &Value) -> Result<Arc<Frame>> {
-        let mut policy = privacy::Privacy::parse(&self.engine, args)?;
+    fn masked_source(&self, frame: Arc<Frame>, call: Request<'_>) -> Result<Arc<Frame>> {
+        let mut policy = privacy::Privacy::for_pixels(&self.engine, call.args, call.cancelled)?;
         if !policy.enabled() {
             return Ok(frame);
         }
@@ -236,6 +250,7 @@ impl Tools {
             Frame::new(CaptureId::new().0, Arc::new(img), frame.screen_rect, window, frame.scale, frame.layout.clone(), details);
         masked.source_size = frame.source_size;
         masked.privacy = policy.scope();
+        masked.privacy_timings = policy.timings;
         Ok(Arc::new(masked))
     }
 
@@ -261,8 +276,8 @@ impl Tools {
         history.get(&snap_core::CaptureId(id.to_string()))?.ok_or_else(|| Error::NotFound(tf("mcp.error.unknown_capture", &[("id", id)])))
     }
 
-    fn decode_codes(&self, args: &Value) -> Result<Output> {
-        let codes = self.engine.decode_codes(&self.source(args)?.image);
+    fn decode_codes(&self, call: Request<'_>) -> Result<Output> {
+        let codes = self.engine.decode_codes(&self.source(call)?.image);
         let list: Vec<Value> = codes
             .iter()
             .map(|c| json!({ "format": c.format, "text": c.text, "rect": c.rect.map(|r| json!({ "x": r.x, "y": r.y, "w": r.w, "h": r.h })) }))

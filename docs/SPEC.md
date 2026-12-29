@@ -36,7 +36,7 @@ history).
 | `snap-capture` | monitors/windows/elements, screen/window/region capture, HDR tone-map, frozen snapshots |
 | `snap-image` | pure image ops: readable downscale, pixelate/blur/solid, beautify, combine, stitch, diff, encode/decode, target-size export, color formats |
 | `snap-annotate` | non-destructive annotation document, tiny-skia rasterizer, hit-testing, undo, `.snap` project files |
-| `snap-ocr` | OCR (Windows.Media.Ocr, Apple Vision, private Sokol adapter, Tesseract, `ocrs`), tables/markdown, QR/barcode decode + QR encode |
+| `snap-ocr` | OCR (Windows.Media.Ocr, Apple Vision, Sokol OCR on macOS, Tesseract, `ocrs`), tables/markdown, QR/barcode decode + QR encode |
 | `snap-redact` | PII/secret detection with checksums, mapping to word boxes |
 | `snap-upload` | destinations, OAuth, ShareX `.sxcu` import, shorteners, link formatting, team-server client |
 | `snap-history` | SQLite+FTS5 library, thumbnails, retention |
@@ -276,7 +276,7 @@ pub mod codes {
 
 ### Recognition policy
 
-The [private Mac build](MACOS.md#private-sokol-build) links the sibling Rust crate `sokol-ocr`
+The [macOS bundle](MACOS.md#sokol-ocr) links a pinned revision of [Sokol OCR](SOKOL.md)
 through `snap-ocr`'s macOS-only adapter. The dependency supplies native Core ML and Metal bindings,
 a CPU implementation and embedded model weights. Share the initialized model across the process.
 Keep pixels and line history scoped to each `OcrSession`.

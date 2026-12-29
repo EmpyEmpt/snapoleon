@@ -5,7 +5,8 @@ use snap_capture::{InspectOptions, Inspection};
 use super::*;
 
 impl Tools {
-    pub(super) fn inspect_window(&self, args: &Value) -> Result<Output> {
+    pub(super) fn inspect_window(&self, call: Request<'_>) -> Result<Output> {
+        let args = call.args;
         let start = Instant::now();
         let string = |key: &str| args.get(key).map(|v| v.as_str().ok_or_else(|| invalid(key))).transpose();
         let options = InspectOptions {
@@ -23,7 +24,7 @@ impl Tools {
         }
         let save_to = args.get("save_to").map(|_| required(args, "save_to")).transpose()?;
         number(args, "max_side", 64, 4096, u64::from(MAX_IMAGE_SIDE))?;
-        let mut policy = privacy::Privacy::parse(&self.engine, args)?;
+        let mut policy = privacy::Privacy::parse(&self.engine, args, call.cancelled)?;
         let window = resolve(args)?;
         policy.check_bounds(window.rect.w, window.rect.h)?;
         let inspect_start = Instant::now();
@@ -55,6 +56,7 @@ impl Tools {
             return Ok(Output::data(data));
         }
 
+        policy.prepare(&self.engine)?;
         let capture_start = Instant::now();
         let cap = agent::observe(&self.engine, &CaptureRequest::Window(Some(window.id)))?;
         timings["capture_ms"] = json!(ms(capture_start));
@@ -78,8 +80,10 @@ impl Tools {
         // Auto masking populates detected regions during prepare. Only sanitized labels may enter the frame store.
         frame.details["inspection"] = inspection(result, &policy, element);
         let frame = Arc::new(frame);
+        call.check()?;
         let pending = self.store.put(&frame, None)?;
-        let output = self.deliver(&frame, args, None, default_output, &marks, timings)?;
+        let output = self.deliver(&frame, call, None, default_output, &marks, timings)?;
+        call.check()?;
         pending.commit();
         Ok(output)
     }

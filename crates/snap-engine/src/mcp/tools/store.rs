@@ -33,6 +33,7 @@ pub(in crate::mcp) struct Frame {
     pub(super) controls: Option<Arc<Controls>>,
     pub(super) observation_engine: snap_ocr::OcrBackend,
     pub(super) privacy: Option<privacy::Scope>,
+    pub(super) privacy_timings: privacy::Timings,
     pub(super) source_size: (u32, u32),
 }
 
@@ -58,6 +59,7 @@ impl Frame {
             controls: None,
             observation_engine: Default::default(),
             privacy: None,
+            privacy_timings: privacy::Timings::default(),
             source_size,
         }
     }

@@ -111,44 +111,70 @@ pub(crate) fn initialized() -> bool {
     MODEL.get().is_some()
 }
 
-// Keep Core ML's disk cache warm for the selected local reader. A process
-// using only the embedded alphabet should not retain all the script models.
+// Preparing the embedded reader says nothing about the three script
+// readers. Track them separately so a client can wait for a mixed page.
 struct PackWarmup {
     selected: bool,
-    scheduled: bool,
+    state: Preparation,
 }
 
-static PACK_WARMUP: Mutex<PackWarmup> = Mutex::new(PackWarmup { selected: false, scheduled: false });
+static PACK_WARMUP: Mutex<PackWarmup> = Mutex::new(PackWarmup { selected: false, state: Preparation::Cold });
 
-fn continue_warmup() -> bool {
-    let mut work = PACK_WARMUP.lock().unwrap_or_else(|e| e.into_inner());
-    if !work.selected {
-        // A later selection can reschedule the unfinished work.
-        work.scheduled = false;
-    }
-    work.selected
+fn pack_work() -> std::sync::MutexGuard<'static, PackWarmup> {
+    PACK_WARMUP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn pack_preparation() -> Preparation {
+    pack_work().state
 }
 
 pub(crate) fn prepare_packs(selected: bool) {
-    let mut work = PACK_WARMUP.lock().unwrap_or_else(|e| e.into_inner());
+    let mut work = pack_work();
     work.selected = selected;
-    if !selected || work.scheduled {
+    if !selected || !matches!(work.state, Preparation::Cold | Preparation::Failed) {
         return;
     }
-    // Keep filesystem access and slow device specialization off the UI
-    // thread. Missing optional assets leave normal lazy recognition intact.
-    match std::thread::Builder::new().name("snap-sokol-packs".into()).spawn(|| {
-        if !continue_warmup() || !packs().is_some_and(|dir| dir.join("sources.json").is_file()) {
-            return;
+    work.state = Preparation::Preparing;
+    if let Err(e) = std::thread::Builder::new().name("snap-sokol-packs".into()).spawn(warm_packs) {
+        work.state = Preparation::Failed;
+        tracing::debug!("Sokol language pack worker: {e}");
+    }
+}
+
+fn warm_packs() {
+    // Probe on the worker. Legacy packs can retain many large readers:
+    // keep them lazy, even when a profile selects automatic recognition.
+    let native = packs().is_some_and(|dir| {
+        dir.join("sources.json").is_file()
+            && ["sokol-cjk", "sokol-indic", "sokol-rtl"]
+                .iter()
+                .all(|name| dir.join(format!("{name}.mlpackage")).is_dir() && dir.join(format!("{name}.json")).is_file())
+    });
+    if !native {
+        pack_work().state = Preparation::Unavailable;
+        return;
+    }
+    loop {
+        // Sokol checks between readers. If settings change back while
+        // stopping, resume on this worker without starting a second one.
+        let interrupted = std::cell::Cell::new(false);
+        let enabled = || {
+            let selected = pack_work().selected;
+            interrupted.set(!selected);
+            selected
+        };
+        let result = engine().and_then(|model| model.prepare_language_packs(enabled).map_err(|e| failure(&e)));
+        let mut work = pack_work();
+        match result {
+            Err(e) => {
+                work.state = Preparation::Failed;
+                tracing::debug!("Sokol language pack warm-up: {e}");
+            }
+            Ok(()) if interrupted.get() && work.selected => continue,
+            Ok(()) if interrupted.get() => work.state = Preparation::Cold,
+            Ok(()) => work.state = Preparation::Ready,
         }
-        if let Ok(model) = engine()
-            && let Err(e) = model.prepare_language_packs(continue_warmup)
-        {
-            tracing::debug!("Sokol language pack warm-up: {e}");
-        }
-    }) {
-        Ok(_) => work.scheduled = true,
-        Err(e) => tracing::debug!("Sokol language pack worker: {e}"),
+        return;
     }
 }
 

@@ -6,4 +6,6 @@ invalid = "Set privacy.auto to true or supply nonempty privacy.masks with intege
 bounds = "A privacy mask extends outside the full-resolution source image. Check its coordinates and dimensions."
 mapping_changed = "The window size or scale changed during the watch. Check the mask positions and start a new watch."
 failed = "Snapoleon could not scan or locate sensitive text. No image was returned."
+preparing = "Apple Vision is still preparing for automatic masking. No image was returned. Check profile({}) on this connection and retry with privacy.auto when ocr.vision is ready."
+timeout = "The automatic privacy scan timed out after 5 seconds. No image was returned or saved. Retry with privacy.auto. If the timeout persists, restart the MCP server."
 hidden = "[redacted]"

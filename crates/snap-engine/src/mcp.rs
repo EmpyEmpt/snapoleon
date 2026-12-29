@@ -43,7 +43,7 @@ const MAX_WATCHES: usize = 4;
 const MAX_OCR: usize = 2;
 
 struct Job {
-    tool: &'static str,
+    watch: bool,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -64,8 +64,8 @@ pub fn serve(engine: Engine, input: impl BufRead, output: impl Write + Send) -> 
     run(preferences::Preferences::new(engine, None), input, output)
 }
 
-/// Capture commands stay ordered. Watches and standalone OCR run concurrently, so a cold
-/// recognition engine cannot stall the reader. EOF cancels watches but drains piped OCR.
+/// Watches and requests that can invoke OCR run on workers. A cold recognition
+/// engine cannot stall the reader. EOF cancels watches but drains piped OCR.
 fn run(mut preferences: preferences::Preferences, input: impl BufRead, output: impl Write + Send) -> Result<()> {
     let session = Mutex::new(Session { output, jobs: HashMap::new(), previous: Value::Null, failure: None, closing: false });
     thread::scope(|scope| {
@@ -95,7 +95,7 @@ impl<W: Write> Session<W> {
     fn close(&mut self, reason: Shutdown) {
         self.closing = true;
         for job in self.jobs.values() {
-            if matches!(reason, Shutdown::Abort) || job.tool == "watch_window" {
+            if matches!(reason, Shutdown::Abort) || job.watch {
                 job.cancelled.store(true, Ordering::Release);
             }
         }
@@ -226,10 +226,13 @@ fn handle_message<'scope, W: Write + Send>(
                 return Some(error_reply(id, INVALID_PARAMS, tf("mcp.transport.unknown", &[("name", name)])));
             }
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            if let Err(error) = tools::validate(name, &args) {
-                let output = tools::Output::text(crate::exec::error_text(&error));
-                return Some(success(&id, output.into_result(true)));
-            }
+            let validated = match tools::validate(name, &args) {
+                Ok(validated) => validated,
+                Err(error) => {
+                    let output = tools::Output::text(crate::exec::error_text(&error));
+                    return Some(success(&id, output.into_result(true)));
+                }
+            };
             if name == "profile" {
                 let previous = session.lock().previous.clone();
                 if let Some(engine) = args.get("prepare_ocr").and_then(Value::as_str)
@@ -252,21 +255,22 @@ fn handle_message<'scope, W: Write + Send>(
                     return Some(success(&id, output.into_result(true)));
                 }
             };
-            let (tool, limit, busy) = match name {
-                "watch_window" => ("watch_window", MAX_WATCHES, "mcp.transport.busy"),
-                "ocr_image" => ("ocr_image", MAX_OCR, "mcp.transport.ocr_busy"),
-                "look" => ("look", MAX_OCR, "mcp.transport.ocr_busy"),
-                "find" => ("find", MAX_OCR, "mcp.transport.ocr_busy"),
-                _ => return Some(call(tools, &id, name, &args, &AtomicBool::new(false))),
+            let tool = validated.name;
+            let watch = tool == "watch_window";
+            let (limit, busy) = if watch {
+                (MAX_WATCHES, "mcp.transport.busy")
+            } else if validated.uses_ocr {
+                (MAX_OCR, "mcp.transport.ocr_busy")
+            } else {
+                return Some(call(tools, &id, name, &args, &AtomicBool::new(false)));
             };
             let cancelled = Arc::new(AtomicBool::new(false));
             {
                 let mut state = session.lock();
-                // Look and find use the same local recognizer as standalone OCR.
-                if state.jobs.values().filter(|job| (job.tool == "watch_window") == (tool == "watch_window")).count() >= limit {
+                if state.jobs.values().filter(|job| job.watch == watch).count() >= limit {
                     return Some(error_reply(id, SERVER_BUSY, t(busy)));
                 }
-                state.jobs.insert(id.clone(), Job { tool, cancelled: cancelled.clone() });
+                state.jobs.insert(id.clone(), Job { watch, cancelled: cancelled.clone() });
             }
             let batch = batch.cloned();
             let job_id = id.clone();

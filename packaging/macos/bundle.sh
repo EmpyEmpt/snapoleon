@@ -47,20 +47,12 @@ installed=/Applications/Snapoleon.app
 # The same floor as LSMinimumSystemVersion in Info.plist and the release build.
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 
-# Only the private checkout has the sibling Sokol dependency. Its reader
-# files and notices must be inside Resources before the signature is made.
-resources=""
-packs=""
-if [[ -f "$root/crates/snap-ocr/src/platform/macos/sokol.rs" ]]; then
-  resources="$root/../sokol-ocr/tools/macos_resources.py"
-  model_id="$(python3 "$resources" --model-id)"
-  if [[ -n "${SNAPOLEON_SOKOL_PACKS:-}" ]]; then
-    packs="$(cd "$SNAPOLEON_SOKOL_PACKS" && pwd -P)"
-  fi
+# Resolve a local override before changing directories. Leave an explicit
+# empty setting intact so developers can build the embedded reader alone.
+if [[ -n "${SNAPOLEON_SOKOL_PACKS:-}" ]]; then
+  SNAPOLEON_SOKOL_PACKS="$(cd "$SNAPOLEON_SOKOL_PACKS" && pwd -P)"
+  export SNAPOLEON_SOKOL_PACKS
 fi
-# A source path (even an empty override) would bypass the bundled readers
-# during doctor, install or relaunch. Only the resource copier needs it.
-unset SNAPOLEON_SOKOL_PACKS
 cd "$root"
 target="${CARGO_TARGET_DIR:-"$root/target"}"
 mkdir -p "$target/macos"
@@ -119,11 +111,10 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin_dir/snapoleon" "$app/Contents/MacOS/snapoleon"
 cp packaging/macos/snapoleon.icns "$app/Contents/Resources/snapoleon.icns"
 
-if [[ -n "$resources" ]]; then
-  triple="${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
-  SNAPOLEON_SOKOL_PACKS="$packs" python3 "$resources" --expected-model "$model_id" \
-    snapoleon "$app/Contents/Resources" "$triple"
-fi
+triple="${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
+bash packaging/macos/stage-sokol.sh "$app/Contents/Resources" "$triple"
+# Doctor and the GUI must use the staged readers, even for an override build.
+unset SNAPOLEON_SOKOL_PACKS
 
 plist="$app/Contents/Info.plist"
 cp packaging/macos/Info.plist "$plist"
@@ -162,14 +153,24 @@ codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => /designated requirement: 
 # Install and launch helpers must never enter a developer's view harness.
 unset SNAPOLEON_DEV SNAPOLEON_DEV_SHOT SNAPOLEON_DEV_FOREGROUND SNAPOLEON_DEV_SHARED_DATA
 was_running=0
+
+# After a swap an older process can still report the installed path. Match the
+# GUI's IPC PID to the executable inode, even when both builds have the same version.
+gui_pid() {
+  local pid exe
+  pid="$(plutil -extract app.pid raw - <<<"$1")" || return 1
+  exe="$(plutil -extract app.exe raw - <<<"$1")" || return 1
+  [[ "$exe" == "$2" && "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  /usr/sbin/lsof -nP -a -p "$pid" -d txt -Fp -- "$exe" | grep -Fx "p$pid" >/dev/null || return 1
+  printf '%s\n' "$pid"
+}
+
 stop_app() {
-  local cli="$app/Contents/MacOS/snapoleon" report pid exe
+  local cli="$app/Contents/MacOS/snapoleon" report pid
   report="$("$cli" doctor --json)"
   [[ $(plutil -extract app.running raw - <<<"$report") == false ]] && return 0
-  pid="$(plutil -extract app.pid raw - <<<"$report")"
-  exe="$(plutil -extract app.exe raw - <<<"$report")"
-  if [[ "$exe" != "$1/Contents/MacOS/snapoleon" || ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
-    echo "Another copy of Snapoleon is running. Save and close your work, then quit it before replacing $1." >&2
+  if ! pid="$(gui_pid "$report" "$1/Contents/MacOS/snapoleon")"; then
+    echo "Cannot confirm the running GUI belongs to $1. Save your work and quit Snapoleon before retrying." >&2
     return 1
   fi
   # IPC quit bypasses the editor and guide windows' unsaved-changes prompts.
@@ -182,7 +183,14 @@ stop_app() {
   "$cli" quit
   # Quit acknowledges before closing windows, saving recordings and releasing the socket.
   for ((i=0; i<150; i++)); do
-    if ! ps -p "$pid" -o pid= >/dev/null; then return 0; fi
+    if ! ps -p "$pid" -o pid= >/dev/null; then
+      # Another client may have reopened the app while we waited. The
+      # caller only authorized us to quit the instance we just checked.
+      report="$("$cli" doctor --json)"
+      [[ $(plutil -extract app.running raw - <<<"$report") == false ]] && return 0
+      echo "Another GUI is answering IPC. Leaving $1 in place." >&2
+      return 1
+    fi
     sleep 0.2
   done
   echo "Snapoleon (PID $pid) is still exiting. Leaving $1 in place." >&2
@@ -195,8 +203,8 @@ launch_app() {
   shift
   "$cli" "$@"
   report="$("$cli" doctor --json)"
-  if [[ $(plutil -extract app.exe raw - <<<"$report") != "$cli" ]]; then
-    echo "The GUI for $cli did not answer IPC." >&2
+  if ! gui_pid "$report" "$cli" >/dev/null; then
+    echo "Cannot confirm that the new GUI for $cli answered IPC." >&2
     return 1
   fi
 }
