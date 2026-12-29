@@ -28,6 +28,7 @@ The embedded reader runs on CPU and has 16 languages. It needs no GPU, Windows l
 model download or separate Sokol installation. Look for `engine` set to `sokol` and
 `profile.active_device` set to `cpu`. Use `--engine native` to require Windows.Media.Ocr.
 The ZIP and installers include `Sokol-Notices.zip` with license and model credits.
+See [Windows OCR quality](notes/windows-ocr.md) for the small-text comparison and known limitations.
 
 ### macOS
 
