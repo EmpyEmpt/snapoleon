@@ -33,3 +33,14 @@ open_settings = "Open recording settings"
 
 [macos.recorder.hidden]
 body = "The controls are hidden so they stay out of the video. Stop with {accel} or from the menu bar icon."
+
+[recorder.mask]
+silent = "Masking · No sound"
+preparing = "Preparing text detection"
+unavailable = "Text detection is unavailable. Check your local OCR engine and language settings."
+active = "Masking"
+stopped = "Recording stopped"
+settings = "Open privacy settings"
+failed = "Private text could not be checked. Check local text recognition before trying again."
+empty = "Select at least one category in Privacy before recording with masks."
+review = "Review the silent recording before sharing. Text detection can miss private details."

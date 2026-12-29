@@ -72,7 +72,7 @@ fn owned(line: OcrLine, from: f32, to: f32) -> Option<OcrLine> {
     let words: Vec<OcrWord> = line.words.into_iter().filter(|w| mine(w.rect)).collect();
     let rect = words.iter().map(|w| w.rect).reduce(RectF::union)?;
     let text = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-    Some(OcrLine { text, rect, words })
+    Some(OcrLine { text, rect, words, language: None, script: None, language_confidence: None })
 }
 
 /// Whether `next`, from the tile to the right of a seam, is the rest of the row that `before` begins: the same
@@ -87,7 +87,14 @@ fn continues(before: &OcrLine, next: &OcrLine) -> bool {
 fn join(before: &OcrLine, next: OcrLine) -> OcrLine {
     let mut words = before.words.clone();
     words.extend(next.words);
-    OcrLine { text: format!("{} {}", before.text, next.text), rect: before.rect.union(next.rect), words }
+    OcrLine {
+        text: format!("{} {}", before.text, next.text),
+        rect: before.rect.union(next.rect),
+        words,
+        language: None,
+        script: None,
+        language_confidence: None,
+    }
 }
 
 fn run_bands(img: &RgbaImage, backend: Backend) -> Result<OcrResult> {

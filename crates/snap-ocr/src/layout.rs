@@ -32,7 +32,7 @@ impl OcrResult {
     /// detected table is written row by row with tab-separated cells.
     pub fn text(&self) -> String {
         let mut out = String::new();
-        let sokol = self.engine == "sokol";
+        let sokol = matches!(self.engine.as_str(), "sokol" | "sokol+local-packs");
         for lines in self.panes() {
             let table = detect_table(lines);
             if let Some(cut) = table.as_ref().and_then(|t| t.sidebar) {
@@ -48,7 +48,7 @@ impl OcrResult {
     /// Sokol starts a new pane by returning to the top of the page.
     /// Vision can also return to the top for each column of a real table.
     fn panes(&self) -> impl Iterator<Item = &[OcrLine]> {
-        let ordered = self.engine == "sokol";
+        let ordered = matches!(self.engine.as_str(), "sokol" | "sokol+local-packs");
         self.lines.chunk_by(move |prev, next| !ordered || next.rect.bottom() + prev.rect.h >= prev.rect.y)
     }
 
@@ -162,6 +162,7 @@ fn median(values: impl Iterator<Item = f32>) -> f32 {
     *v.select_nth_unstable_by(mid, f32::total_cmp).1
 }
 
+#[derive(Clone)]
 struct Cell<'a> {
     text: &'a str,
     rect: RectF,
@@ -180,9 +181,15 @@ struct Row<'a> {
     spans: Vec<RectF>,
 }
 
+#[derive(PartialEq)]
+enum RowKind {
+    Table,
+    Code,
+}
+
 /// Group whole lines first. A raised symbol or a low punctuation box
 /// belongs to the same table row as the rest of its text.
-fn word_rows<'a>(mut lines: &'a [&'a OcrLine], h: f32, gap: f32) -> Vec<Row<'a>> {
+fn word_rows<'a>(mut lines: &'a [&'a OcrLine], h: f32, gap: f32, kind: RowKind) -> Vec<Row<'a>> {
     let mut rows = Vec::new();
     while let Some(first) = lines.first() {
         let mut center = first.rect.center().y;
@@ -198,15 +205,25 @@ fn word_rows<'a>(mut lines: &'a [&'a OcrLine], h: f32, gap: f32) -> Vec<Row<'a>>
         let (row, rest) = lines.split_at(len);
         lines = rest;
         let mut words = Vec::with_capacity(row.iter().map(|l| l.words.len().max(1)).sum());
+        let mut logical_order = false;
         for line in row {
             // Vision can omit individual word boxes. Keep the complete
             // line in one cell instead of silently dropping a word.
-            if line.words.is_empty() || !line.text.split_whitespace().eq(line.words.iter().map(|w| w.text.as_str())) {
+            let reversed = !line.words.is_sorted_by(|a, b| a.rect.x <= b.rect.x);
+            if line.words.is_empty()
+                || !line.text.split_whitespace().eq(line.words.iter().map(|w| w.text.as_str()))
+                || (reversed && kind == RowKind::Code)
+            {
                 words.push(Cell { text: line.text.trim(), rect: line.rect });
             } else {
+                logical_order |= reversed;
                 words.extend(line.words.iter().map(|w| Cell { text: w.text.as_str(), rect: w.rect }));
             }
         }
+        // Geometry needs left-to-right intervals. Within an Arabic, Hebrew
+        // or mixed cell, preserve the recognizer's original word sequence.
+        // Code instead keeps such a line intact, estimating indentation only.
+        let logical = logical_order.then(|| words.clone());
         words.sort_unstable_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
         let mut spans: Vec<RectF> = Vec::new();
         for word in &words {
@@ -215,7 +232,7 @@ fn word_rows<'a>(mut lines: &'a [&'a OcrLine], h: f32, gap: f32) -> Vec<Row<'a>>
                 _ => spans.push(word.rect),
             }
         }
-        rows.push(Row { lines: row, words, spans });
+        rows.push(Row { lines: row, words: logical.unwrap_or(words), spans });
     }
     rows
 }
@@ -261,7 +278,7 @@ fn detect_table(lines: &[OcrLine]) -> Option<Table> {
     ordered.sort_unstable_by(|a, b| a.rect.center().y.total_cmp(&b.rect.center().y));
     let h = median(ordered.iter().map(|l| l.rect.h)).max(1.0);
     let gap = (COLUMN_GAP * h).max(6.0);
-    let rows = word_rows(&ordered, h, gap);
+    let rows = word_rows(&ordered, h, gap, RowKind::Table);
     let mut best: Option<Table> = None;
     let mut start = 0;
     while start + 1 < rows.len() {

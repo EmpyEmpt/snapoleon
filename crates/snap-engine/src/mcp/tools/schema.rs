@@ -14,6 +14,8 @@ type InputSchema = fn() -> Value;
 const TOOLS: &[(&str, InputSchema)] = &[
     ("list_monitors", empty),
     ("list_windows", list_windows),
+    ("look", || observation(false)),
+    ("find", || observation(true)),
     ("capture_screen", capture_screen),
     ("capture_window", capture_window),
     ("capture_region", capture_region),
@@ -55,8 +57,29 @@ pub(in crate::mcp) fn validate(name: &str, args: &Value) -> Result<()> {
         super::target(args)?;
     }
     let mode = args.get("output").or_else(|| args.get("return")).and_then(Value::as_str);
-    let mut reads_text = name == "ocr_image" || mode == Some("text");
+    let mut reads_text = matches!(name, "ocr_image" | "look" | "find") || mode == Some("text");
     match name {
+        "look" | "find" => {
+            if args.get("capture_id").is_some() || args.get("path").is_some() {
+                if (args.get("capture_id").is_some() && args.get("path").is_some())
+                    || ["window", "id", "title"].iter().any(|key| args.get(key).is_some())
+                {
+                    return Err(snap_core::Error::invalid(t("vision.error.source")));
+                }
+            } else {
+                super::target(args)?;
+            }
+            if (name == "find" || args["crop"] == true) && ["element", "query", "role"].iter().all(|key| args.get(key).is_none()) {
+                return Err(snap_core::Error::invalid(t("vision.error.selector")));
+            }
+            let since = super::baseline(args)?;
+            if since.is_none() && args["changes_only"] == true {
+                return Err(invalid("since_id"));
+            }
+            if since.is_some() && args.get("region").is_some() && (args.get("path").is_some() || args.get("capture_id").is_some()) {
+                return Err(invalid("region"));
+            }
+        }
         "capture_window" => {
             let since = super::baseline(args)?;
             if mode == Some("changes") && since.is_none() {
@@ -128,6 +151,12 @@ fn check(key: &str, value: &Value, schema: &Value) -> Result<()> {
                 }
             }
         }
+        Some("number") => {
+            let n = value.as_f64().filter(|n| n.is_finite()).ok_or_else(bad)?;
+            if schema["minimum"].as_f64().is_some_and(|min| n < min) || schema["maximum"].as_f64().is_some_and(|max| n > max) {
+                return Err(bad());
+            }
+        }
         Some("integer") => {
             // Window IDs can use the full unsigned range, desktop positions can be negative.
             let integer = |v: &Value| v.as_i64().map(i128::from).or_else(|| v.as_u64().map(i128::from));
@@ -142,10 +171,16 @@ fn check(key: &str, value: &Value, schema: &Value) -> Result<()> {
             {
                 return Err(bad());
             }
-            if key == "element"
-                && !text.strip_prefix('e').is_some_and(|s| !s.is_empty() && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()))
-            {
-                return Err(bad());
+            if key == "element" {
+                let valid = if schema["pattern"] == "^e[1-9][0-9]*$" {
+                    text.strip_prefix('e').is_some_and(|s| !s.is_empty() && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()))
+                } else {
+                    text.strip_prefix('u')
+                        .is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+                };
+                if !valid {
+                    return Err(bad());
+                }
             }
         }
         Some("boolean") if value.is_boolean() => {}
@@ -329,6 +364,31 @@ fn watch_window() -> Value {
     let mut fields = merge([window_options(), watch::properties()]);
     fields["live"] = json!({ "type": "boolean", "default": true, "description": t("agent_tools.arg.live") });
     fields["output"]["description"] = json!(t("agent_tools.arg.watch_output"));
+    object(fields, &[])
+}
+
+fn observation(find: bool) -> Value {
+    let mut fields = merge([
+        target(),
+        preview(),
+        ocr_options(),
+        json!({
+            "region": region(),
+            "role": { "type": "string", "minLength":1, "description": t("agent_tools.arg.role") },
+            "enabled": { "type": "boolean", "description": t("agent_tools.arg.enabled") },
+            "query": { "type": "string", "minLength":1, "description": t("agent_tools.arg.phrase") },
+            "element": { "type": "string", "pattern": "^u[0-9a-f]{16}$", "description": t("agent_tools.arg.stable_id") },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 },
+            "crop": { "type": "boolean", "description": t("agent_tools.arg.crop") },
+            "output": { "type": "string", "enum": ["metadata", "image"], "description": t("agent_tools.arg.look_output") },
+        }),
+    ]);
+    fields = merge([fields, source()]);
+    if !find {
+        fields["since_id"] = json!({ "type":"string", "minLength":1, "description":t("agent_tools.arg.look_since") });
+        fields["since"] = json!({ "type":"string", "minLength":1, "description":t("agent_tools.arg.since") });
+        fields["changes_only"] = json!({ "type":"boolean", "description":t("agent_tools.arg.changes_only") });
+    }
     object(fields, &[])
 }
 

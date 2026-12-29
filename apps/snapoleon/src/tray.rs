@@ -155,7 +155,9 @@ fn menu(settings: &Settings, State { recent, recording, pins }: State) -> Vec<Tr
         items.extend([action(Action::RecordRegion), action(Action::RecordScreen), action(Action::RecordGif), TrayItem::separator()]);
     }
     items.extend([
+        action(Action::FindText),
         action(Action::OcrRegion),
+        action(Action::TranslateRegion),
         action(Action::DecodeCodesRegion),
         action(Action::ColorPicker),
         action(Action::PinRegion),

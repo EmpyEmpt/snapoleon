@@ -6,7 +6,7 @@ use std::{
     process::{Child, ChildStdout, Stdio},
 };
 
-use snap_core::{Error, Result};
+use snap_core::{Error, Result, t};
 
 use crate::{
     clock::{HNS_PER_SEC, Hns},
@@ -83,11 +83,16 @@ impl Decoder for FfmpegDecoder {
         if self.child.is_none() {
             self.spawn(0)?;
         }
-        let (_, out) = self.child.as_mut().expect("spawned above");
+        let (child, out) = self.child.as_mut().expect("spawned above");
         let mut data = vec![0u8; self.size.0 as usize * self.size.1 as usize * 4];
         match out.read_exact(&mut data) {
             Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                if !child.wait()?.success() {
+                    return Err(Error::invalid(t("record.error.no_frames")));
+                }
+                return Ok(None);
+            }
             Err(e) => return Err(Error::Io(e)),
         }
         data.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);

@@ -162,6 +162,9 @@ pub struct RecordArgs {
     /// Write the video here.
     #[arg(long, short, value_name = "PATH")]
     pub out: Option<PathBuf>,
+    /// Allow this targeted recording to run without the app's live privacy masks.
+    #[arg(long, requires = "target")]
+    pub allow_unmasked: bool,
 }
 
 #[derive(Debug, Clone, Args)]

@@ -1,6 +1,6 @@
 //! The winit event loop: input routing, repaint scheduling and frame driving.
 
-use std::{collections::HashMap, time::Instant};
+use std::time::Instant;
 
 use anyhow::anyhow;
 use egui_winit::accesskit_winit;
@@ -40,24 +40,7 @@ pub fn run<E: Send + 'static>(cfg: ShellConfig, app: impl ShellApp<E>) -> Result
     platform::app::install(Box::new(move |hook| hooks.send_event(Msg::Hook(hook)).is_ok()));
 
     let display = event_loop.owned_display_handle();
-    let mut runner = Runner {
-        app,
-        core: Core {
-            app_id: cfg.app_id,
-            theme_init: cfg.theme_init,
-            proxy: Proxy::new(event_loop.create_proxy()),
-            gfx: Gfx::start(display),
-            windows: HashMap::new(),
-            ids: HashMap::new(),
-            next_key: 1,
-            closed: Vec::new(),
-            focused: None,
-            accessory: cfg.accessory,
-            regular: !cfg.accessory,
-            launched_to_open: false,
-        },
-        started: false,
-    };
+    let mut runner = Runner { app, core: Core::new(cfg, Proxy::new(event_loop.create_proxy()), Some(Gfx::start(display))), started: false };
     event_loop.run_app(&mut runner).map_err(|e| Error::Other(anyhow!(e)))
 }
 
@@ -72,13 +55,13 @@ impl<E: Send + 'static, A: ShellApp<E>> Runner<E, A> {
     fn flush(&mut self, el: &ActiveEventLoop) {
         while !self.core.closed.is_empty() {
             for key in std::mem::take(&mut self.core.closed) {
-                self.app.closed(&mut Shell { core: &mut self.core, el }, key);
+                self.app.closed(&mut Shell { core: &mut self.core, el: Some(el) }, key);
             }
         }
     }
 
     fn request_close(&mut self, el: &ActiveEventLoop, key: WindowKey) {
-        let mut sh = Shell { core: &mut self.core, el };
+        let mut sh = Shell { core: &mut self.core, el: Some(el) };
         if self.app.close_requested(&mut sh, key) {
             sh.close(key);
         }
@@ -88,7 +71,7 @@ impl<E: Send + 'static, A: ShellApp<E>> Runner<E, A> {
     fn hook(&mut self, el: &ActiveEventLoop, hook: AppHook) {
         match hook {
             AppHook::Request(request) => {
-                self.app.os_request(&mut Shell { core: &mut self.core, el }, request);
+                self.app.os_request(&mut Shell { core: &mut self.core, el: Some(el) }, request);
                 self.flush(el);
             }
             AppHook::Edit(action) => {
@@ -130,7 +113,7 @@ impl<E: Send + 'static, A: ShellApp<E>> Runner<E, A> {
         };
         let ctx = w.ctx.clone();
         let mut out = ctx.run_pass(input, |ctx| {
-            self.app.ui(&mut Shell { core: &mut self.core, el }, key, ctx);
+            self.app.ui(&mut Shell { core: &mut self.core, el: Some(el) }, key, ctx);
         });
         self.flush(el);
 
@@ -198,7 +181,7 @@ impl<E: Send + 'static, A: ShellApp<E>> ApplicationHandler<Msg<E>> for Runner<E,
             let launch = platform::app::start();
             self.core.launched_to_open =
                 launch.iter().any(|hook| matches!(hook, AppHook::Request(OsRequest::OpenUrl(_) | OsRequest::OpenFile(_))));
-            self.app.init(&mut Shell { core: &mut self.core, el });
+            self.app.init(&mut Shell { core: &mut self.core, el: Some(el) });
             self.flush(el);
             for hook in launch {
                 self.hook(el, hook);
@@ -209,7 +192,7 @@ impl<E: Send + 'static, A: ShellApp<E>> ApplicationHandler<Msg<E>> for Runner<E,
     fn user_event(&mut self, el: &ActiveEventLoop, msg: Msg<E>) {
         match msg {
             Msg::User(ev) => {
-                self.app.event(&mut Shell { core: &mut self.core, el }, ev);
+                self.app.event(&mut Shell { core: &mut self.core, el: Some(el) }, ev);
                 self.flush(el);
             }
             Msg::Hook(hook) => self.hook(el, hook),

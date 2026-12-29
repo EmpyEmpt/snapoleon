@@ -34,6 +34,8 @@ pub struct Timeline<'a> {
     pub thumbs: &'a [Option<TextureHandle>],
     /// Length of one frame, for snapping what the user drags to.
     pub frame_ms: f64,
+    pub markers: &'a [u64],
+    pub masks: &'a [snap_record::edit::Mask],
 }
 
 /// What the user did this frame; the caller applies it.
@@ -131,6 +133,9 @@ impl Timeline<'_> {
         for (x, resp, side) in [(in_x, &in_resp, Side::In), (out_x, &out_resp, Side::Out)] {
             self.paint_handle(ui, strip, x, resp, side);
         }
+        for &ms in self.markers {
+            painter.circle_filled(pos2(x_of(ms), strip.top() - 6.0), 3.0, p.gold);
+        }
         self.paint_playhead(ui, outer, strip, x_of(self.playhead_ms.min(self.duration_ms)));
         out
     }
@@ -176,6 +181,14 @@ impl Timeline<'_> {
                 se: if i == n - 1 { round as u8 } else { 0 },
             };
             ui.painter().add(Shape::Rect(RectShape::filled(rect, corners, Color32::WHITE).with_texture(texture.id(), uv)));
+            if !self.masks.is_empty() {
+                let full = Rect::from_center_size(rect.center(), Vec2::new(rect.width() / visible, rect.height()));
+                let at = (self.duration_ms as f64 * (i as f64 + 0.5) / n as f64) as u64;
+                let painter = ui.painter().with_clip_rect(rect);
+                for mask in self.masks {
+                    painter.rect_filled(super::masks::on_screen(full, mask.at(at)), 0.0, Color32::BLACK);
+                }
+            }
         }
     }
 

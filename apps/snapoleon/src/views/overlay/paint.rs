@@ -140,7 +140,8 @@ pub fn truncate(s: &str, max: usize) -> String {
 
 /// The line of instructions at the top of the screen before the first interaction. It never takes the
 /// pointer, and fades while the pointer is near so it cannot be in the way. `whole_screen` adds the F key.
-pub fn hint(ctx: &Context, win: Rect, message: &str, glyph: &str, pointer: Option<Pos2>, whole_screen: bool) {
+pub fn hint(ctx: &Context, win: Rect, message: &str, mode: super::OverlayMode, pointer: Option<Pos2>, whole_screen: bool) {
+    let glyph = hint_icon(mode);
     let id = Id::unique("snap-overlay-hint");
     let rect: Option<Rect> = ctx.data(|d| d.get_temp(id));
     let near = matches!((rect, pointer), (Some(r), Some(p)) if r.expand(48.0).contains(p));
@@ -158,6 +159,12 @@ pub fn hint(ctx: &Context, win: Rect, message: &str, glyph: &str, pointer: Optio
                 ui.label(egui::RichText::new(glyph).color(p.accent).size(15.0));
                 ui.add_space(6.0);
                 ui.label(message);
+                if mode.can_find() && win.width() >= 880.0 {
+                    ui.add_space(12.0);
+                    kbd(ui, "CmdOrCtrl+F");
+                    ui.add_space(6.0);
+                    ui.label(text::caption(snap_core::t("overlay.find.label")));
+                }
                 if whole_screen {
                     ui.add_space(12.0);
                     kbd(ui, "F");
@@ -181,6 +188,7 @@ pub fn hint_icon(mode: super::OverlayMode) -> &'static str {
         M::Region | M::Pin | M::Scroll => icon::SELECTION,
         M::Window => icon::APP_WINDOW,
         M::Element => icon::CURSOR_CLICK,
+        M::Find => icon::MAGNIFYING_GLASS,
         M::Ocr | M::Translate => icon::TEXT_T,
         M::Codes => icon::QR_CODE,
         M::Record(_) => icon::RECORD,

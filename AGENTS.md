@@ -28,28 +28,28 @@ design; check a change by building, linting and looking at the result.
 
 ## Run one view
 
-`SNAPOLEON_DEV=<view> target/debug/snapoleon` opens one window with demo data and private settings in
-`target/debug/data` (log: `target/debug/data/logs/snapoleon.log`). No tray, hotkeys or IPC; it ends with its last
-window. Views: `overlay editor pin recorder video library text settings onboarding about steps combine diff scroll
-colors`. More variables (`SNAPOLEON_DEV_PAGE`, `_THEME`, `_LANG`, `_MODE`, `_DEMO`, `_EDITOR_*`) are in
-[docs/APP.md](docs/APP.md#dev-harness).
+The dev harness uses private settings in `target/debug/data` (log in `data/logs/snapoleon.log`).
+Views include `overlay editor pin recorder video library text settings onboarding about steps combine diff scroll
+colors`. See [docs/APP.md](docs/APP.md#dev-harness) for fixture variables. On Windows and Linux
+`SNAPOLEON_DEV=<view> target/debug/snapoleon` opens a native window.
 
-## Look at the UI (macOS)
+## Preserve desktop focus on macOS
+
+Use a fresh build and a private offscreen PNG. This command builds the current binary before rendering.
 
 ```sh
-SNAPOLEON_DEV=settings SNAPOLEON_DEV_PAGE=hotkeys target/debug/snapoleon &
-peekaboo window list --app snapoleon --json              # find the window id
-peekaboo see --window-id <id> --no-elements --path /tmp/view.png
+SNAPOLEON_DEV=settings SNAPOLEON_DEV_PAGE=hotkeys SNAPOLEON_DEV_SHOT="$TMPDIR/snapoleon-hotkeys.png" cargo run --locked -p snapoleon --bin snapoleon
 ```
 
-Then read the PNG. This works while the window is covered and needs no focus. `peekaboo see --app snapoleon --json`
-lists the accessibility tree and `peekaboo click --on <id>` presses a control by name. `SNAPOLEON_DEV_SHOT` depends on
-the terminal's Screen Recording permission on macOS; prefer peekaboo. An untitled 500x500 window owned by Snapoleon
-in window lists is macOS's text-input helper (`TUINSWindow`), not a bug.
+Read the PNG directly. For editor and overlay views supply a synthetic `SNAPOLEON_DEV_SCREEN`, and for video
+supply `SNAPOLEON_DEV_VIDEO`. Never use `SNAPOLEON_DEV_FOREGROUND` or `SNAPOLEON_DEV_SHARED_DATA` as an agent.
+If a preview fails, diagnose it without launching a native window. Preserve the user's focus, keyboard, clipboard,
+desktop and permissions. Never use `open`, `--run`, foreground app automation or real recording as a fallback.
 
 ## The real app (macOS)
 
-Capture, permissions, notifications, hotkeys and `snapoleon://` links only behave like the shipped app in the signed
+Only install or restart the app when the user requests it. Capture, permissions, notifications, hotkeys and
+`snapoleon://` links only behave like the shipped app in the signed
 bundle: `packaging/macos/bundle.sh --debug --install` (details in [docs/MACOS.md](docs/MACOS.md)). The app is a single
 instance that owns the global hotkeys: only one agent at a time may install, launch or drive it, and do not press its
 hotkeys while someone else is using the machine. `bundle.sh --reset-permissions` or `tccutil reset ScreenCapture

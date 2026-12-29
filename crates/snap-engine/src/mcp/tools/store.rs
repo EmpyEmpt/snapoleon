@@ -12,6 +12,8 @@ use snap_capture::WindowInfo;
 use snap_core::{Error, Rect, Result, RgbaImage, t, tf};
 use snap_ocr::{OcrLine, OcrResult, OcrWord};
 
+use super::scene::Controls;
+use crate::mcp::privacy;
 use crate::mcp::render::{Layout, Preview};
 
 const MAX_RECENT: usize = 16;
@@ -28,6 +30,9 @@ pub(in crate::mcp) struct Frame {
     pub(super) scale: f32,
     pub(super) layout: Layout,
     pub(super) details: Value,
+    pub(super) controls: Option<Arc<Controls>>,
+    pub(super) privacy: Option<privacy::Scope>,
+    pub(super) source_size: (u32, u32),
 }
 
 impl Frame {
@@ -40,7 +45,19 @@ impl Frame {
         layout: Layout,
         details: Value,
     ) -> Self {
-        Self { id, image, screen_rect, window, scale, layout, details }
+        let source_size = image.dimensions();
+        Self { id, image, screen_rect, window, scale, layout, details, controls: None, privacy: None, source_size }
+    }
+
+    pub(in crate::mcp) fn window_region(&self) -> Rect {
+        match (self.screen_rect, self.window.as_deref()) {
+            (Some(view), Some(window)) => view.relative_to(window.rect.origin()),
+            _ => Rect::new(0, 0, self.image.width(), self.image.height()),
+        }
+    }
+
+    pub(super) fn same_privacy(&self, other: &Frame) -> bool {
+        self.privacy == other.privacy && (self.privacy.is_none() || (self.source_size == other.source_size && self.scale == other.scale))
     }
 
     pub(super) fn coordinates(&self, region: Rect, preview: Option<&Preview>) -> Value {
@@ -62,6 +79,8 @@ impl Frame {
             + self.id.capacity()
             + self.layout.heap_bytes()
             + window_bytes
+            + self.controls.as_deref().map_or(0, Controls::bytes)
+            + self.privacy.as_ref().map_or(0, privacy::Scope::heap_bytes)
             + metadata_bytes(&self.details)
     }
 }
@@ -84,6 +103,7 @@ fn ocr_bytes(result: &OcrResult) -> usize {
         + result.lines.capacity() * size_of::<OcrLine>();
     for line in &result.lines {
         bytes += line.text.capacity() + line.words.capacity() * size_of::<OcrWord>();
+        bytes += line.language.as_ref().map_or(0, String::capacity) + line.script.as_ref().map_or(0, String::capacity);
         bytes += line.words.iter().map(|word| word.text.capacity()).sum::<usize>();
     }
     bytes
@@ -295,6 +315,7 @@ impl Store {
             let entry = entries.iter().find(|e| e.frame.id == id)?;
             if let Some((cached_key, result, _)) = &entry.ocr
                 && cached_key == key
+                && !result.provisional
             {
                 return Some(Arc::clone(result));
             }
@@ -307,6 +328,7 @@ impl Store {
             let (previous, result) = entries.iter().find_map(|other| {
                 let (cached_key, result, _) = other.ocr.as_ref()?;
                 (cached_key == key
+                    && !result.provisional
                     && !other.retention.pending()
                     && other.frame.details.get("privacy").is_none()
                     && other.frame.image.dimensions() == entry.frame.image.dimensions())
@@ -322,6 +344,10 @@ impl Store {
     }
 
     pub(super) fn cache_ocr(&self, id: &str, key: String, ocr: Arc<OcrResult>) {
+        // An automatic read can improve on the same pixels as soon as the system reader is warm.
+        if ocr.provisional {
+            return;
+        }
         let bytes = key.capacity() + ocr_bytes(&ocr);
         let mut entries = self.entries();
         if let Some(entry) = entries.iter_mut().find(|e| e.frame.id == id) {

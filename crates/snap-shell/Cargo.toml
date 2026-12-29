@@ -40,7 +40,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # macOS always draws with wgpu on Metal.
-egui-wgpu = { version = "0.37", default-features = false, features = ["macos-window-resize-jitter-fix"] }
+egui-wgpu = { version = "0.37", default-features = false, features = ["macos-window-resize-jitter-fix", "capture"] }
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "metal"] }
 pollster = "0.4"
 block2 = "0.6"

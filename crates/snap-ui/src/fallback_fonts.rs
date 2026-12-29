@@ -1,13 +1,12 @@
-//! Chinese, Japanese and Korean glyphs from a font the OS already ships.
-//!
-//! The UI fonts carry no CJK, and bundling one would add many megabytes. Instead a window that is about to
-//! show such text calls [`ensure_cjk`]: the first time a script turns up, a system font for it is read
-//! and appended to the font chains of that window's context. A window without CJK text never pays for it,
-//! and the memory goes back when the window closes.
+//! Request locally installed fonts only for scripts in the displayed text.
+//! No text is sent to the font worker, just a bit mask and the window context.
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{OnceLock, mpsc},
+};
 
-use egui::{Context, FontData, FontFamily, Id};
+use egui::{Context, FontData, FontFamily, FontInsert, FontPriority, Id, InsertFontFamily};
 
 use crate::fonts;
 
@@ -16,17 +15,28 @@ enum Script {
     Kana,
     Hangul,
     Han,
+    Arabic,
+    Hebrew,
+    Devanagari,
+    Bengali,
+    Thai,
 }
 
 impl Script {
     /// Kana and Hangul come first in the chain so Han characters in Japanese or Korean text take that
     /// language's glyph shapes.
-    const CHAIN_ORDER: [Script; 3] = [Script::Kana, Script::Hangul, Script::Han];
+    const CHAIN_ORDER: [Script; 8] =
+        [Script::Kana, Script::Hangul, Script::Han, Script::Arabic, Script::Hebrew, Script::Devanagari, Script::Bengali, Script::Thai];
 
     fn of(c: char) -> Option<Script> {
         match c as u32 {
-            0x3040..=0x30FF | 0x31F0..=0x31FF => Some(Script::Kana),
-            0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => Some(Script::Hangul),
+            0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF61..=0xFF9F => Some(Script::Kana),
+            0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7FF | 0xFFA0..=0xFFDC => Some(Script::Hangul),
+            0x0590..=0x05FF | 0xFB1D..=0xFB4F => Some(Script::Hebrew),
+            0x0600..=0x06FF | 0x0750..=0x077F | 0x0870..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC => Some(Script::Arabic),
+            0x0900..=0x097F | 0xA8E0..=0xA8FF => Some(Script::Devanagari),
+            0x0980..=0x09FF => Some(Script::Bengali),
+            0x0E00..=0x0E7F => Some(Script::Thai),
             0x3000..=0x303F | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x2FA1F => {
                 Some(Script::Han)
             }
@@ -49,6 +59,11 @@ impl Script {
             Script::Kana => "sans-serif:lang=ja",
             Script::Hangul => "sans-serif:lang=ko",
             Script::Han => "sans-serif:lang=zh-cn",
+            Script::Arabic => "sans-serif:lang=ar",
+            Script::Hebrew => "sans-serif:lang=he",
+            Script::Devanagari => "sans-serif:lang=hi",
+            Script::Bengali => "sans-serif:lang=bn",
+            Script::Thai => "sans-serif:lang=th",
         }
     }
 
@@ -62,6 +77,10 @@ impl Script {
             Script::Kana => &["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc"],
             Script::Hangul => &["malgun.ttf", "gulim.ttc"],
             Script::Han => &["msyh.ttc", "simsun.ttc", "YuGothM.ttc"],
+            Script::Arabic | Script::Hebrew => &["segoeui.ttf", "arial.ttf"],
+            Script::Devanagari => &["Nirmala.ttf", "mangal.ttf"],
+            Script::Bengali => &["Nirmala.ttf", "vrinda.ttf"],
+            Script::Thai => &["LeelawUI.ttf", "tahoma.ttf"],
         };
         #[cfg(target_os = "macos")]
         let dir = PathBuf::from("/System/Library/Fonts");
@@ -70,6 +89,11 @@ impl Script {
             Script::Kana => &["ヒラギノ角ゴシック W3.ttc", "Hiragino Sans GB.ttc"],
             Script::Hangul => &["AppleSDGothicNeo.ttc"],
             Script::Han => &["PingFang.ttc", "Hiragino Sans GB.ttc", "STHeiti Light.ttc"],
+            Script::Arabic => &["GeezaPro.ttc", "SFArabic.ttf"],
+            Script::Hebrew => &["SFHebrew.ttf", "ArialHB.ttc"],
+            Script::Devanagari => &["Kohinoor.ttc", "Supplemental/Devanagari Sangam MN.ttc"],
+            Script::Bengali => &["KohinoorBangla.ttc", "Supplemental/Bangla Sangam MN.ttc"],
+            Script::Thai => &["ThonburiUI.ttc", "Supplemental/Thonburi.ttc"],
         };
         files.iter().map(|f| (dir.join(f), 0)).collect()
     }
@@ -99,34 +123,40 @@ impl Script {
     }
 }
 
-/// Makes sure `ctx` can draw the CJK scripts present in `text`. Cheap when `text` has none or the scripts
-/// are already loaded; call it every frame with the text about to be shown.
-pub fn ensure_cjk(ctx: &Context, text: &str) {
-    let id = Id::unique("snap-ui/cjk-fonts");
-    let have: u8 = ctx.data(|d| d.get_temp(id)).unwrap_or(0);
+/// Schedule missing script fonts once per context. Never run fontconfig or
+/// read a large font collection on the UI thread.
+pub fn ensure_text_fonts(ctx: &Context, text: &str) {
+    let id = Id::unique("snap-ui/text-fonts");
     let wanted = text.chars().filter_map(Script::of).fold(0u8, |acc, s| acc | s.bit());
-    if wanted & !have == 0 {
+    if wanted == 0 {
         return;
     }
-    // Remember the attempt even when no font is installed, so a missing font is looked for only once.
-    let now = have | wanted;
-    ctx.data_mut(|d| d.insert_temp(id, now));
-
-    let mut defs = fonts::definitions();
-    let mut added = Vec::new();
-    for script in Script::CHAIN_ORDER.into_iter().filter(|s| now & s.bit() != 0) {
-        if let Some(data) = script.load() {
-            let name = script.font_name();
-            defs.font_data.insert(name.clone(), data.into());
-            added.push(name);
-        }
-    }
-    if added.is_empty() {
+    let missing = ctx.data_mut(|d| {
+        let have = d.get_temp::<u8>(id).unwrap_or_default();
+        d.insert_temp(id, have | wanted);
+        wanted & !have
+    });
+    if missing == 0 {
         return;
     }
-    for family in [FontFamily::Proportional, FontFamily::Monospace, fonts::semibold(), fonts::bold()] {
-        defs.families.entry(family).or_default().extend(added.iter().cloned());
-    }
-    ctx.set_fonts(defs);
-    ctx.request_repaint();
+    static QUEUE: OnceLock<mpsc::Sender<(Context, u8)>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<(Context, u8)>();
+        let _ = std::thread::Builder::new().name("snap-fonts".into()).spawn(move || {
+            for (ctx, missing) in rx {
+                for script in Script::CHAIN_ORDER.into_iter().filter(|s| missing & s.bit() != 0) {
+                    if let Some(data) = script.load() {
+                        let families = [FontFamily::Proportional, FontFamily::Monospace, fonts::semibold(), fonts::bold()]
+                            .into_iter()
+                            .map(|family| InsertFontFamily { family, priority: FontPriority::Lowest })
+                            .collect();
+                        ctx.add_font(FontInsert::new(&script.font_name(), data, families));
+                    }
+                }
+                ctx.request_repaint();
+            }
+        });
+        tx
+    });
+    let _ = queue.send((ctx.clone(), missing));
 }

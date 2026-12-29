@@ -8,6 +8,58 @@ can be absent from the rows. Unknown owners produce singletons. Use a popup's ow
 See [menu ownership and scaling](CLI.md#windows-menus-dialogs-and-scaling) for monitor and window DPI.
 Replace `3812` below with the intended window ID. Tool examples show the `arguments` object.
 
+## Read a window, then locate a target
+
+Call **`look`** with `{"window":3812}` for a single background observation. The default reply contains
+no image. Each element has an `id`, `name`, `role`, `rect`, `center` and `source`. A native control
+can also have `enabled`, `checked` or `selected`. Missing states are unknown.
+
+| `source` | What Snapoleon observed |
+|---|---|
+| `ax` | An accessible control with bounds inside the requested area. |
+| `ocr` | Drawn text. Its role is `text`. Appearance alone cannot establish that it is a button. |
+| `ax+ocr` | A control with the same caption and overlapping visible text. |
+
+Use **`find`** with the returned `capture_id` to search exactly those pixels and controls, even after
+the window changes. For example, a heading and a disabled button might both say “Export package”.
+
+```json
+{"capture_id":"previous_capture_id","query":"export package","role":"button","enabled":false,"crop":true}
+```
+
+- Supply a window to `find` for a fresh observation, or a local `path` for OCR alone. Only frames
+  from `look` and live `find` include a snapshot of accessible controls. Replaying a frame never
+  requests controls from the current desktop. Check `accessibility` for `ok`, `not_recorded`,
+  `permission_denied`, `unavailable`, `unsupported` or `masked`.
+- `query` ignores case and repeated whitespace. Phrase bounds in `match_rects` cover whole words
+  on one line. `estimated` marks inferred boxes. A single line can contain several occurrences.
+  `count` counts elements. Each includes up to 32 phrase boxes. Check `matches_truncated` for more.
+- Check `count`, `ambiguous` and `truncated`. The output `limit` (1–200, default 50) applies after
+  matching. Setting it to 1 cannot resolve ambiguity. For a unique target, `crop` previews the
+  matching text or the control. Missing or ambiguous targets return `crop:null` without an image.
+  To select a specific result, supply its ID as `element` with the original `capture_id`.
+- IDs are independent of filters and output limits. A change of state preserves the ID. Repeated
+  labels carry `same_name_count`. Position distinguishes duplicates with the same role. After a relayout or label change,
+  verify the bounds and name again. These references differ from `inspect_window`'s numbered labels.
+- Rectangles use full-resolution window pixels when available, otherwise source pixels. Check
+  `coordinate_space` and `area`. A live `region` limits the stored frame. A target crop limits only
+  the preview. Use [privacy masks](#mask-sensitive-areas) for private data. A masked lookup skips
+  accessibility completely because accessible names can repeat hidden text.
+
+For a concise update, call **`look`** again with the same window, region and masks.
+
+```json
+{"window":3812,"since":"previous_capture_id","changes_only":true}
+```
+
+`changes` lists added, removed and updated IDs for the current filters. `elements` contains the
+new and updated rows. Check `changes.partial` for incomplete or different accessibility coverage
+or a provisional OCR reading on either frame. `changes.baseline_provisional` flags the earlier frame.
+`delta` measures pixel changes in the stored area, including visual changes without labels.
+To compare saved screenshots without reading the desktop, supply a local `path` to `look` for
+each file. Pass the first `capture_id` as `since` on the second call. Compare complete files
+without `region`. File comparisons use OCR and pixels alone.
+
 ## Wait for a result in one call
 
 Call **`watch_window`** to wait up to 30 seconds for PLAY to stay visible for 300 ms.
@@ -19,7 +71,7 @@ Call **`watch_window`** to wait up to 30 seconds for PLAY to stay visible for 30
 Snapoleon samples locally and returns metadata by default. In `structuredContent`, check
 `watch.matched` and `watch.timed_out`. Use the final `capture_id` with `get_capture` to see the last
 observation, even on timeout. Add `"output":"image"` to the watch to receive the preview in the same reply.
-For an English or Russian label on a Mac, see [choosing Sokol for a watch](#incremental-ocr).
+For a supported label on a Mac, see [choosing Sokol for a watch](#incremental-ocr).
 
 To see what changed **now**, call **`capture_window`** with a previous capture ID from this session.
 
@@ -56,10 +108,32 @@ Use either `wait_for` as above or `condition` with its arguments at the top leve
 | `stable` | The area stays quiet for `stable_ms` (default 500). An already idle window qualifies. |
 | `settled` | A change occurs first, followed by quiet. Supply `since_id` if the change may have started before this call. |
 | `dialog` | The window's accessibility provider reports a dialog (macOS and Windows). |
+| `control` | A native control with the requested `role` or accessible name (`text`) and optional `enabled` state. Requires accessibility and an unmasked request. |
+| `progress` | A visible percentage reaches `at_least`. With a `text` label, compare the first number following that label on the same line. |
 | `error` | OCR finds common English or Russian error words, or the supplied `text`. This is a heuristic. |
+| `new_error` | An additional matching OCR line appears compared with `since_id` or the first sample. Repeated messages count separately. Moving an unchanged line does not count. |
 | `samples` | Collect `sample_count` samples, including the final one (2–9, default 3). |
 
-For text, dialog and error conditions, `stable_ms` requires consecutive matching observations for
+For example, wait for the export button to become available.
+
+```json
+{"window":3812,"wait_for":{"role":"button","text":"Export package","enabled":true,"stable_ms":300}}
+```
+
+Or wait for the visible progress value to reach 90. Use 90 for 90 percent. A decimal point or
+comma is accepted in the label's value. Crop to a single status line to avoid unrelated numbers.
+
+```json
+{"window":3812,"condition":"progress","text":"Progress","at_least":90}
+```
+
+For evaluated text, error, control and progress conditions, `watch.matches` reports up to 32
+matches in **window pixels** including the offset of any region. Check `match_count`,
+`matches_truncated` and `ambiguous`. A text match across line breaks can lack a single location.
+`watch.observed_max` is the highest qualifying numeric reading in the last evaluated progress
+sample, even below the requested threshold. A timeout can leave the last frame unevaluated.
+
+For text, control, progress, dialog and error conditions, `stable_ms` requires consecutive matching observations for
 50–60,000 ms. For pixel conditions, a channel difference greater than `threshold` (default 4 on a
 0–255 scale) counts as a changed pixel. Nonzero thresholds ignore subpixel opacity shifts on translucent rounded outer corners. Set the threshold to zero for exact RGBA comparison. Raise `min_changed_pixels` from 1 to ignore small changes.
 
@@ -87,9 +161,11 @@ request ID. To cancel request 42, send this notification with the original ID an
 ```
 
 Accepted cancellation suppresses the reply. Native capture or OCR may finish before the worker exits.
-Closing stdin or shutting down cancels outstanding watches. Standalone OCR has two separate worker
+Closing stdin or shutting down cancels outstanding watches. Standalone OCR, `look` and `find` share two separate worker
 slots. A cold Vision model can take time to load. While it loads, other requests can still run. EOF
 allows pending OCR to finish. Explicit cancellation suppresses the reply even when the OS is busy.
+OCR inside `capture_window` or `get_capture`, including text delivery and automatic masking,
+runs synchronously. A long first read on these paths can delay other requests and cancellation.
 
 ## Live frames and permissions
 
@@ -174,8 +250,8 @@ current layout and filters. Check `inspection.truncated`. Custom controls may ha
 ## Read text with Sokol
 
 The [private Mac build](MACOS.md#private-sokol-build) accepts the same [engine choices](CLI.md#choosing-an-ocr-engine)
-as the CLI. Omit `engine` for saved preferences. Choose `"engine":"sokol"` to require English and
-Russian recognition with the bundled model, `"engine":"native"` for Vision or `"engine":"auto"`
+as the CLI. Omit `engine` for saved preferences. Choose `"engine":"sokol"` to require
+local Sokol recognition, `"engine":"native"` for Vision or `"engine":"auto"`
 to allow Vision to handle other languages or uncertain frames. Check `engine` in the reply.
 
 To locate drawn text in a stored frame, call **`ocr_image`** with its `capture_id` or use `path`
@@ -195,7 +271,8 @@ for a local file.
 - `query` matches a case-insensitive substring. Use `"format":"lines"` for multiword labels. Omit
   `query` for code and tables. An explicit engine or line mode returns `engine` and `text` for the text
   format, preserving empty reads. With no engine override, line mode, query or profile, text
-  results use the original plain text response.
+  results keep the original plain text in `content`. When available, `structuredContent` adds
+  the reader and language metadata alongside that text.
 - OCR boxes use the original file or stored frame's full-resolution pixels. The example's
   `region` limits recognition but preserves the original origin. If you stored a window crop,
   add its `window_region` offset once to get window coordinates. Sokol estimates word boxes.
@@ -208,6 +285,25 @@ for a local file.
 For text without a preview, set `"output":"text"` on `capture_window`, `capture_windows`,
 `capture_screen`, `capture_region`, `get_capture` or `watch_window`. Each accepts `engine` and
 `line` when reading text. Omit `since_id` on a text-only `capture_window` request.
+
+### Language and provisional reads
+
+When supplied by the reader, `language` describes the recognized page or requested region.
+Sokol returns a language tag, `mul` for mixed languages or `und` for an undetermined language.
+Other readers can report their configured language list. A query filters the returned rows
+after recognition and leaves the page label unchanged.
+
+Use `ocr_image` with `"format":"lines"` for individual labels. OCR rows in `look` and `find`
+and OCR matches in `watch.matches` carry the same optional `language`, `script` (such as
+`Latn` or `Cyrl`) and `language_confidence` fields. The latter measures evidence for the
+line's language. `confidence` measures recognition quality. A phrase inherits the line label.
+
+If `"provisional":true` appears, retry the same capture ID or file once `profile({})` shows
+`ocr.vision` is `ready`. Stored pixels and previews remain available. Snapoleon skips caching
+tentative OCR even on an unchanged stream. A text watch repeats recognition before deciding
+whether text appeared or disappeared.
+`watch.provisional_runs` counts skipped tentative readings, including an uncertain error baseline.
+`watch.provisional` marks a final sample that still needs a definitive reading.
 
 ### Incremental OCR
 
@@ -224,7 +320,8 @@ For a single status line, call **`watch_window`** once. Adjust the window-local 
 Text and error watches can use `engine` and `line` even with the default metadata reply. Each
 watch keeps its own OCR state for masked and cropped samples, including when `live` is false.
 `watch.ocr_runs` counts actual recognition calls. `watch.ocr_reuses` counts identical samples
-that skipped OCR. If the last sample was evaluated, `watch.engine` names its recognizer.
+that skipped OCR. If the last sample was evaluated, `watch.engine` names its recognizer
+and `watch.language` gives its page label when available.
 A timeout can leave the final sample unevaluated. Always check `watch.matched`.
 
 For repeated reads of a changing panel, call **`capture_window`** with a stable crop in the
@@ -244,8 +341,16 @@ privacy scans and visual diffs do not use this OCR optimization. Any change in s
 rereads the whole line. For both watches and streams, incremental recognition applies to views up
 to 9,437,184 pixels (4096 × 2304 by area). Larger views still support full OCR.
 
+On an unmasked live stream the embedded reader can read a new ASCII counter value from exact
+digit samples learned in that stream. Each digit must match pixel for pixel. Unfamiliar glyphs,
+labels read as non-ASCII, unsupported language settings, external packs and literal requests
+go back to the reader. A visually identical letter from another alphabet can still be misread.
+`counter_frames` counts these changed values separately from identical frames and
+rounding noise. A counter read can have zero model calls even when the displayed value changes.
+
 Only the latest unmasked live capture can update the stream's OCR state. Keep the same view,
-settings and options. The stream holds one OCR reference for up to 10 seconds of OCR inactivity.
+settings and options. The stream keeps one OCR reference and up to 256 KiB of digit pixels in
+memory for up to 10 seconds of OCR inactivity.
 Older IDs and masked live captures use independent reads unless a cached result is available.
 
 ### Prepare a macOS reader
@@ -257,15 +362,16 @@ This call uses no screen pixels and leaves desktop preferences unchanged.
 {"prepare_ocr":"auto"}
 ```
 
-Choose `sokol` for the embedded bilingual reader, `native` for Apple Vision, or `auto` for
+Choose `sokol` for the local multilingual reader, `native` for Apple Vision, or `auto` for
 Vision and Sokol when the saved languages allow it. Check `profile({})` in the same process
 for `ocr.sokol`, `ocr.vision`, `ocr.active_device` and `ocr.model_step`. The two engine states
-are `cold`, `preparing`, `ready`, `failed` or `unavailable`. Sokol can serve on CPU while it
-prepares an accelerated backend. Vision may still need additional specialization after the
+are `cold`, `preparing`, `ready`, `failed` or `unavailable`. For Sokol, `ready` means the
+embedded engine can serve requests. Extra script readers can still be warming up.
+Sokol can serve on CPU while it prepares an accelerated backend. Vision may still need additional specialization after the
 first request, especially on a different OS build. Reading status does not wait for compilation.
 
-For an urgent English or Russian read, request `"engine":"sokol"` explicitly. The automatic
-mode can wait for Vision on uncertain lines. Automatic masking always performs its separate
+For a supported language, request `"engine":"sokol"` to require local Sokol output. Auto can
+return a provisional reading during Vision startup. Automatic masking always performs its separate
 regular-engine scan, which may take longer and, for the bundled OCRs engine, may download a
 model on first use. No screenshot is included in that download.
 
@@ -275,8 +381,8 @@ model on first use. No screenshot is included in that download.
 |---|---|
 | `profile.readback_skipped` | A live capture reused pixels. A fresh capture ID can still refer to the same `stream.sequence`. |
 | `profile.cache_hit` or `profile.ocr_hit` | `ocr_image` or text delivery reused a recognition result. Changing only the query or format can reuse it. |
-| `profile.active_device` | Sokol's active compute backend when reported. `model_step` identifies the embedded weights. A cache hit can omit it. |
-| `profile.incremental` | Work for Sokol results. Check `full_frames`, `partial_frames`, `unchanged_frames`, `regions` and `reused_lines`. A watch aggregates these counts. |
+| `profile.active_device` | Sokol's embedded backend after the read. A switch can complete during recognition. Extra packs can use a separate backend. `model_step` identifies the embedded weights. A cache hit can omit it. |
+| `profile.incremental` | Work for Sokol results. Check `full_frames`, `partial_frames`, `counter_frames`, `unchanged_frames`, `noise_only_frames`, `regions` and `reused_lines`. A watch aggregates these counts. |
 | `profile.ocr_ms` | Recognition time. For a watch returning text, this includes both `watch_ocr_ms` and `delivery_ocr_ms`. |
 
 For `ocr_image`, `source_ms` includes loading and any privacy scan. Compare it with `ocr_ms` and

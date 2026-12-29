@@ -1,6 +1,6 @@
 //! The state shared by the cover windows of one overlay session.
 
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
 
 use egui::{Pos2, Vec2};
 use snap_capture::Frozen;
@@ -62,7 +62,9 @@ impl Cursor {
 }
 
 pub struct Session {
-    pub frozen: Frozen,
+    pub frozen: Arc<Frozen>,
+    pub find: Option<super::find::Find>,
+    pub demo: bool,
     pub request: OverlayRequest,
     pub windows: Vec<WindowKey>,
     pub done: bool,
@@ -116,7 +118,9 @@ impl Session {
                 zoom: capture.magnifier_zoom,
                 snap_to_windows: capture.snap_to_windows,
             },
-            frozen,
+            frozen: Arc::new(frozen),
+            find: None,
+            demo: false,
             request,
             windows: Vec::new(),
             done: false,
@@ -173,6 +177,9 @@ impl Session {
 
     /// Modes that look up UI elements under the pointer.
     pub fn wants_elements(&self) -> bool {
+        if self.demo {
+            return false;
+        }
         match self.mode() {
             OverlayMode::Element | OverlayMode::Measure => true,
             _ => self.selects_region() && self.ctrl,

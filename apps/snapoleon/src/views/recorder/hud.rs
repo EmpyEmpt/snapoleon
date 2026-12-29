@@ -52,10 +52,21 @@ impl RecorderView {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.spacing_mut().interact_size.y = 32.0;
                 match &self.phase {
+                    Phase::Preparing { .. } => {
+                        ui.horizontal_centered(|ui| {
+                            spinner(ui);
+                            ui.label(text::body_strong(t("recorder.mask.preparing")));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if secondary_button(ui, &t("common.cancel")).clicked() {
+                                    act = Some(Act::CancelCountdown);
+                                }
+                            });
+                        });
+                    }
                     Phase::Countdown { .. } => self.countdown_row(ui, &mut act),
                     Phase::Starting => busy_row(ui, &t("recorder.starting")),
                     Phase::Recording if self.discard_asked.is_some() => self.discard_row(ui, &mut act),
-                    Phase::Recording => self.recording_row(ui, &mut act),
+                    Phase::Recording | Phase::Preview => self.recording_row(ui, &mut act),
                     Phase::Saving { discarding } => busy_row(ui, &t(if *discarding { "recorder.discarding" } else { "recorder.saving" })),
                     Phase::Failed => {
                         if let Some(failure) = &self.failure {
@@ -116,12 +127,15 @@ impl RecorderView {
     }
 
     fn recording_row(&self, ui: &mut Ui, act: &mut Option<Act>) {
-        let Some(recorder) = &self.recorder else { return };
-        let paused = recorder.is_paused();
+        let (paused, elapsed_ms) = match &self.recorder {
+            Some(recorder) => (recorder.is_paused(), recorder.elapsed_ms()),
+            None if matches!(self.phase, Phase::Preview) => (false, 12_000),
+            None => return,
+        };
         let p = palette(ui.ctx());
         ui.horizontal_centered(|ui| {
             recording_dot(ui, if paused { DotState::Paused } else { DotState::Live });
-            let clock = clock(recorder.elapsed_ms());
+            let clock = clock(elapsed_ms);
             let color = if paused { p.text_dim } else { p.text };
             let (rect, _) = ui.allocate_exact_size(Vec2::new(62.0, 20.0), Sense::hover());
             let galley = util::layout(ui, &clock, &text::mono(), color);
@@ -132,7 +146,10 @@ impl RecorderView {
             if icon_button(ui, glyph, &t(tip), None).clicked() {
                 *act = Some(Act::TogglePause);
             }
-            if self.options.microphone || self.options.system_audio {
+            if self.live_masks {
+                toolbar_separator(ui);
+                ui.label(text::body_strong(t("recorder.mask.active")).color(p.gold));
+            } else if self.options.microphone || self.options.system_audio {
                 toolbar_separator(ui);
                 self.audio_group(ui);
             }
@@ -248,7 +265,8 @@ fn card(ui: &mut Ui, failure: &Failure, act: &mut Option<Act>) {
         util::paint_icon(ui, ui.cursor().min + Vec2::new(10.0, 12.0), icon::WARNING, 20.0, p.danger);
         ui.add_space(30.0);
         ui.vertical(|ui| {
-            ui.label(text::body_strong(t("recorder.error.title")));
+            let title = if failure.message == t("recorder.mask.failed") { "recorder.mask.stopped" } else { "recorder.error.title" };
+            ui.label(text::body_strong(t(title)));
             ui.add_space(2.0);
             ui.label(text::dim(failure.message.clone()));
         });
@@ -260,6 +278,7 @@ fn card(ui: &mut Ui, failure: &Failure, act: &mut Option<Act>) {
                     let label = t(match fix {
                         super::Fix::Permission(_) => "recorder.error.open_system_settings",
                         super::Fix::SettingsPage => "recorder.error.open_settings",
+                        super::Fix::Privacy => "recorder.mask.settings",
                     });
                     if primary_button(ui, &label).clicked() {
                         *act = Some(Act::Fix);

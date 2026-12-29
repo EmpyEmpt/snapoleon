@@ -158,7 +158,10 @@ fn ocr(ui: &mut Ui, rc: &mut Rows, st: &mut State, cx: &mut ViewCx, o: &mut OcrS
         let uses_tesseract = mode == SokolMode::Off && matches!(o.engine, OcrEngine::Tesseract | OcrEngine::Auto);
         if mode == SokolMode::Only {
             rc.row_raw(ui, false, &s("text_ai.ocr_languages.label"), "", |ui| {
-                ui.label(s("text_ai.ocr_languages.sokol"));
+                let supported = snap_ocr::sokol_languages();
+                let count = supported.len().to_string();
+                let labels = supported.iter().map(|code| language_label(code)).collect::<Vec<_>>().join(", ");
+                ui.label(tf("settings.text_ai.ocr_languages.sokol", &[("count", &count)])).on_hover_text(labels);
             });
         } else {
             rc.stacked(ui, false, "text_ai.ocr_languages", |ui| {
@@ -238,6 +241,11 @@ fn translate(ui: &mut Ui, rc: &mut Rows, st: &mut State, cx: &mut ViewCx, t: &mu
     ]);
     let mut targets: Vec<(String, String)> =
         LANGUAGES.iter().map(|(code, name)| ((*code).to_owned(), format!("{name} ({code})"))).collect();
+    for code in crate::views::text::LANGUAGES {
+        if !targets.iter().any(|(c, _)| c == code) {
+            targets.push((code.to_owned(), language_label(code)));
+        }
+    }
     if !targets.iter().any(|(c, _)| *c == t.target_lang) {
         targets.push((t.target_lang.clone(), language_label(&t.target_lang)));
     }

@@ -140,7 +140,9 @@ impl Drop for Recorder {
     }
 }
 
-pub(crate) fn start(o: RecordOptions) -> Result<Recorder> {
+pub(crate) type Cover = Box<dyn FnMut(&mut snap_core::RgbaImage, u64) -> Result<()> + Send>;
+
+pub(crate) fn start(o: RecordOptions, cover: Option<Cover>) -> Result<Recorder> {
     let fps = match o.format {
         VideoFormat::Mp4 => o.fps.clamp(1, 120),
         VideoFormat::Gif | VideoFormat::Webp => o.fps.clamp(1, 50),
@@ -274,7 +276,7 @@ pub(crate) fn start(o: RecordOptions) -> Result<Recorder> {
         (Some(sources), Some(tx)) => Some(sources.run(clock.clone(), tx, levels)?),
         _ => None,
     };
-    let ctx = PacerCtx { slot, clock, stop, failure, end, fps, overlay, tx: video_tx };
+    let ctx = PacerCtx { slot, clock, stop, failure, end, fps, overlay, tx: video_tx, cover };
     let pacer = std::thread::Builder::new().name("snap-record-pacer".into()).spawn(move || run_pacer(ctx, origin))?;
     let parts = rec.parts.as_mut().expect("just created");
     parts.pacer = Some(pacer);
@@ -290,6 +292,7 @@ struct PacerCtx {
     end: Arc<AtomicI64>,
     fps: u32,
     overlay: Option<Overlay>,
+    cover: Option<Cover>,
     tx: Sender<(Arc<Frame>, Hns)>,
 }
 
@@ -299,6 +302,7 @@ fn run_pacer(mut c: PacerCtx, origin: platform::OriginFn) {
     let period = Duration::from_secs_f64(1.0 / c.fps as f64);
     let mut next = Instant::now();
     let mut last_sent: Option<(Arc<Frame>, Hns)> = None;
+    let mut previous = std::sync::Weak::new();
     loop {
         platform::sleep_until(next);
         if c.stop.load(Ordering::Relaxed) || c.failure.lock().is_some() {
@@ -317,16 +321,38 @@ fn run_pacer(mut c: PacerCtx, origin: platform::OriginFn) {
             continue;
         }
         let Some(base) = c.slot.get() else { continue };
-        let frame = match c.overlay.as_mut() {
-            Some(ov) => {
-                let mut f = (*base).clone();
-                ov.draw(&mut f, origin(), platform::cursor_position(), now);
-                Arc::new(f)
+        let frame = if let Some(cover) = &mut c.cover {
+            // A slot publishes immutable Arcs. Reuse only an already covered picture of this exact
+            // source, never the last OCR boxes over a different, unexamined frame.
+            if let Some((masked, _)) = &last_sent
+                && previous.as_ptr() == Arc::as_ptr(&base)
+            {
+                masked.clone()
+            } else {
+                let mut image = base.to_rgba_image();
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cover(&mut image, (pts / 10_000) as u64)));
+                if !matches!(result, Ok(Ok(()))) || image.dimensions() != (base.w, base.h) {
+                    c.failure.lock().get_or_insert_with(|| snap_core::t("recorder.mask.failed").into_owned());
+                    break;
+                }
+                let mut data = image.into_raw();
+                crate::frame::bgra_to_rgba(&mut data);
+                Arc::new(Frame { w: base.w, h: base.h, data })
             }
-            None => base,
+        } else if let Some(ov) = &mut c.overlay {
+            let mut f = (*base).clone();
+            ov.draw(&mut f, origin(), platform::cursor_position(), now);
+            Arc::new(f)
+        } else {
+            base.clone()
         };
         match c.tx.try_send((frame.clone(), pts)) {
-            Ok(()) => last_sent = Some((frame, pts)),
+            Ok(()) => {
+                if c.cover.is_some() {
+                    previous = Arc::downgrade(&base);
+                }
+                last_sent = Some((frame, pts));
+            }
             Err(TrySendError::Full(_)) => {} // encoder is behind: drop this tick
             Err(TrySendError::Disconnected(_)) => break,
         }
@@ -379,6 +405,11 @@ fn run_sink(
                 Err(_) => audio_open = false,
             }
         }
+    }
+    if first_error.is_none()
+        && let Some(message) = failure.lock().clone()
+    {
+        first_error = Some(Error::invalid(message));
     }
     if cancel.load(Ordering::SeqCst) || first_error.is_some() {
         sink.abort();

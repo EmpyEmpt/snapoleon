@@ -60,7 +60,7 @@ fn execute(command: Command, settings: Settings) -> Result<i32> {
         Command::History { action } => history_cmd(action),
         Command::Pipeline { action } => pipeline_cmd(action, settings),
         Command::Mcp => {
-            crate::mcp::serve_stdio(Engine::new(settings))?;
+            crate::mcp::serve_stdio(Engine::for_mcp(settings))?;
             Ok(0)
         }
         Command::List { what } => system::list_cmd(what),
@@ -234,6 +234,11 @@ fn interrupted() -> Arc<AtomicBool> {
 }
 
 fn record_cmd(args: RecordArgs, settings: Settings) -> Result<i32> {
+    // The headless recorder has no privacy detector. Stop before asking for access or opening
+    // a source. The one-call exception never changes the saved setting or recording policy.
+    if settings.recording.live_masks && !args.allow_unmasked {
+        return Err(Error::invalid(t("cli.record.masks_required")));
+    }
     snap_platform::dpi::init();
     let engine = Engine::new(settings);
     if !engine.recording_allowed() {
@@ -332,10 +337,14 @@ fn ocr_cmd(args: OcrArgs, settings: &Settings) -> Result<i32> {
     let image = Arc::new(image);
     let loaded = Instant::now();
     let mut result = snap_ocr::recognize_shared(&image, &settings.ocr, options)?;
-    crate::pixels::restore_origin(&mut result, args.region);
     let ocr_ms = loaded.elapsed().as_secs_f64() * 1000.;
-    // Keep the original boxes available alongside formatted source in JSON.
-    let text = || if args.code { result.to_code() } else { result.text() };
+    // Compare glyphs while their boxes still use the cropped image's origin.
+    let code = args.code.then(|| if args.literal { result.to_code() } else { result.to_code_with_image(&image) });
+    crate::pixels::restore_origin(&mut result, args.region);
+    let text = || code.unwrap_or_else(|| result.text());
+    if result.provisional && !args.json && !args.profile {
+        eprintln!("{}", t("cli.ocr.provisional"));
+    }
     if args.json || args.profile {
         let mut value = serde_json::to_value(&result).map_err(|e| Error::Other(e.into()))?;
         value["text"] = json!(text());

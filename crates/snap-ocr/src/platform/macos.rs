@@ -166,11 +166,11 @@ fn run(image: &CGImage, img: &RgbaImage, wanted: &[String], options: OcrOptions)
         if words.is_empty() {
             words.push(OcrWord { text: text.clone(), rect, confidence });
         }
-        let mut line = OcrLine { text, rect, words };
+        let mut line = OcrLine { text, rect, words, language: None, script: None, language_confidence: None };
         separators::refine(img, &mut line, options.fast);
         lines.push(line);
     }
-    Ok(OcrResult { lines, language: (!langs.is_empty()).then(|| langs.join(",")), engine: "vision".into() })
+    Ok(OcrResult { lines, language: (!langs.is_empty()).then(|| langs.join(",")), engine: "vision".into(), provisional: false })
 }
 
 /// Normalised bottom-left-origin box to image pixels, top-left origin.

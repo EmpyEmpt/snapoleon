@@ -120,6 +120,11 @@ impl ScrollView {
         if std::mem::replace(&mut self.started, true) {
             return;
         }
+        if cx.shell.offscreen() {
+            self.latest = crate::dev::demo_screenshot().map(|preview| ScrollProgress { height: preview.height(), preview, frames: 1 });
+            self.stale = self.latest.is_some();
+            return;
+        }
         let (engine, handle, cancel, rect) = (cx.engine.clone(), cx.handle(), self.cancel.clone(), self.input.rect);
         cx.spawn(move || {
             let report = |progress: &ScrollProgress| handle.send(Msg::Progress(progress.clone()));

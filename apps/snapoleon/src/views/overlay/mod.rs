@@ -12,6 +12,8 @@
 //! an `OverlayResult` into commands.
 
 mod bars;
+mod demo;
+mod find;
 mod flow;
 mod input;
 mod loupe;
@@ -35,6 +37,8 @@ use snap_capture::CaptureOptions;
 use snap_core::{Capture, Rect as PxRect, Settings, pipeline::Step, settings::VideoFormat, t};
 use snap_engine::{Notice, NoticeKind};
 use snap_ui::palette;
+
+pub use demo::open_demo;
 
 use self::{
     input::Input,
@@ -78,6 +82,8 @@ pub enum OverlayMode {
     Window,
     /// Pick a UI element (scroll wheel walks up to parents).
     Element,
+    /// Find and select text directly over the frozen desktop.
+    Find,
     /// Select, then copy the recognised text.
     Ocr,
     /// Select, then decode QR codes and barcodes.
@@ -135,6 +141,9 @@ pub enum OverlayResult {
 /// Keep the cover windows open, hidden, between sessions, and open them now. The tray app calls this once at
 /// start-up; the first overlay is then as fast as every later one.
 pub fn prewarm(cx: &mut OpenCx) {
+    if cx.shell.offscreen() {
+        return;
+    }
     pool::enable();
     match snap_capture::monitors() {
         Ok(monitors) => {
@@ -166,7 +175,7 @@ pub fn open(cx: &mut OpenCx, request: OverlayRequest) {
 
 /// Freeze the screen, with the desktop icons out of the way when that is set, and open the covers.
 pub fn open_frozen(cx: &mut OpenCx, request: OverlayRequest) {
-    if pool::active() {
+    if cx.shell.offscreen() || pool::active() {
         return;
     }
     let started = Instant::now();
@@ -234,7 +243,7 @@ pub fn open_frozen(cx: &mut OpenCx, request: OverlayRequest) {
     if let Some(key) = focus.or_else(|| session.borrow().windows.first().copied()) {
         cx.shell.focus(key);
     }
-    if mode != OverlayMode::ColorPicker {
+    if !matches!(mode, OverlayMode::ColorPicker | OverlayMode::Find) {
         // Starts the accessibility worker now so the first Ctrl-hover or element pick is not slow.
         snap_capture::warm_up();
     }
@@ -303,6 +312,9 @@ impl OverlayView {
 
     /// A resting cover paints nothing and gives its snapshot texture back.
     fn rest(&mut self, ctx: &Context) {
+        // The text field stores its undo history on the egui context, which
+        // otherwise lives as long as a pooled cover.
+        clear_find_input(ctx);
         self.texture = None;
         self.bound = Weak::new();
         self.loupe = Loupe::default();
@@ -312,6 +324,13 @@ impl OverlayView {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ui, |_| {});
         });
     }
+}
+
+fn clear_find_input(ctx: &Context) {
+    #[cfg(target_os = "macos")]
+    super::text::native::clear(ctx);
+    ctx.memory_mut(|m| m.stop_text_input());
+    ctx.data_mut(|d| d.remove_by_type::<egui::text_edit::TextEditState>());
 }
 
 /// The monitor's snapshot as a texture. Alpha is forced opaque: a screen has none. The conversion of a few
@@ -354,7 +373,10 @@ impl OverlayView {
             request.mode = OverlayMode::Record(session.record.format);
         }
         let commands = actions::overlay_commands(result, &request, cx.settings);
-        let focus_back = hands_focus_back(&commands, cx.settings);
+        // The translation panel can queue Settings directly before dismissing the covers.
+        let focus_back = !session.demo
+            && !cx.cmds.iter().any(|cmd| matches!(cmd, Command::OpenSettings { .. }))
+            && hands_focus_back(&commands, cx.settings);
         cx.cmds.extend(commands);
         if let Some(rect) = region {
             cx.update_settings(|s| s.capture.last_region = Some(rect));
@@ -384,6 +406,10 @@ impl OverlayView {
         let safe = Rect::from_min_max(pos2(win.left(), win.top() + self.safe_top.unwrap_or(0.0)), win.max);
         let painter = ctx.layer_painter(LayerId::background());
         painter.image(tex, win, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+
+        if let Some(find) = &mut s.find {
+            return find.show(cx, ctx, space, safe, input, &s.frozen);
+        }
 
         let mode = s.mode();
         let cursor = s.cursor.pos();
@@ -430,7 +456,7 @@ impl OverlayView {
 
         let hint_here = s.point().and_then(|p| s.monitor_at(p)).unwrap_or(0) == self.monitor;
         if !s.engaged && idle && hint_here {
-            paint::hint(ctx, safe, &hint_text(mode), paint::hint_icon(mode), input.pos, s.selects_region());
+            paint::hint(ctx, safe, &hint_text(mode), mode, input.pos, s.selects_region());
         }
 
         bars::begin_frame(ctx);
@@ -442,7 +468,7 @@ impl OverlayView {
             if anchor.width() > 0.0 && anchor.height() > 0.0 {
                 let event = match kind {
                     BarKind::Instant => bars::instant(ctx, anchor, safe),
-                    BarKind::Record => bars::record(ctx, anchor, safe, &mut s.record),
+                    BarKind::Record => bars::record(ctx, anchor, safe, &mut s.record, cx.settings.recording.live_masks),
                     BarKind::Scroll => bars::scroll(ctx, anchor, safe),
                 };
                 if let Some(event) = event {
@@ -508,6 +534,7 @@ fn hint_text(mode: OverlayMode) -> String {
         OverlayMode::Region => "overlay.hint.region",
         OverlayMode::Window => "overlay.hint.window",
         OverlayMode::Element => "overlay.hint.element",
+        OverlayMode::Find => "action.find_text",
         OverlayMode::Ocr => "overlay.hint.ocr",
         OverlayMode::Codes => "overlay.hint.codes",
         OverlayMode::Translate => "overlay.hint.translate",
@@ -529,6 +556,7 @@ impl View for OverlayView {
         }
         if !self.bound.ptr_eq(&Rc::downgrade(&session)) {
             // A new session on a cover that was resting: nothing of the last one may show.
+            clear_find_input(ctx);
             self.bound = Rc::downgrade(&session);
             self.texture = None;
             self.loupe = Loupe::default();
@@ -537,10 +565,10 @@ impl View for OverlayView {
         }
         self.monitor = monitor;
         if self.safe_top.is_none() {
-            self.safe_top = Some(cx.shell.safe_area_top(cx.win));
+            self.safe_top = Some(if s.demo { 0.0 } else { cx.shell.safe_area_top(cx.win) });
         }
         #[cfg(target_os = "macos")]
-        if alert_raised(&mut s, ctx) {
+        if !s.demo && alert_raised(&mut s, ctx) {
             tracing::warn!("a system alert came up over the overlay: the session ends so it can be answered");
             drop(s);
             cx.notify(alert_notice());
@@ -556,7 +584,9 @@ impl View for OverlayView {
         let tex = tex.id();
         // Buttons grab keyboard focus when clicked; Enter and Space must keep meaning "accept" and "move".
         ctx.memory_mut(|m| {
-            if let Some(id) = m.focused() {
+            if s.find.is_none()
+                && let Some(id) = m.focused()
+            {
                 m.surrender_focus(id);
             }
         });
@@ -564,13 +594,20 @@ impl View for OverlayView {
         let space = Space::new(s.frozen.monitors[self.monitor].0.rect, ctx.pixels_per_point());
         let input = Input::read(ctx);
         let hovered = input.pos.is_some();
-        if hovered && !self.had_pointer && !input.focused {
+        if hovered && !self.had_pointer && !input.focused && !s.demo && s.find.is_none() {
             cx.shell.focus(cx.win);
         }
         self.had_pointer = hovered;
 
         let win = cx.win;
         let mut finish = s.update(cx, ctx, &input, space, win);
+        if let Some(Finish::Selected(rect, kind)) = finish
+            && s.mode() == OverlayMode::Translate
+        {
+            s.sel.set(rect, kind);
+            s.start_find(cx);
+            finish = None;
+        }
         let from_bar = self.paint(cx, ctx, &mut s, space, &input, tex);
         finish = finish.or(from_bar);
 
@@ -596,6 +633,19 @@ impl View for OverlayView {
         let Some(seat) = self.seat.borrow().clone() else { return };
         if msg.is::<Cancel>() {
             return self.finish(cx, &seat.session, Finish::Cancel);
+        }
+        if msg.is::<find::Reply>() {
+            let mut s = seat.session.borrow_mut();
+            if let (Ok(reply), Some(find)) = (msg.downcast::<find::Reply>(), s.find.as_mut()) {
+                if let Some(finish) = find.apply(*reply) {
+                    drop(s);
+                    return self.finish(cx, &seat.session, finish);
+                }
+                for &win in &s.windows {
+                    cx.shell.repaint(win);
+                }
+            }
+            return;
         }
         if let Ok(reply) = msg.downcast::<ElementsReply>() {
             let mut s = seat.session.borrow_mut();

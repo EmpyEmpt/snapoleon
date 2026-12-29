@@ -2,17 +2,30 @@
 
 use std::ops::Range;
 
-use super::{Cell, OcrResult, Row, median, regular_pitch, word_rows};
+use snap_core::RgbaImage;
+
+use super::{Cell, OcrResult, Row, RowKind, median, regular_pitch, word_rows};
 
 impl OcrResult {
     /// Recover indentation and blank lines from a monospaced screenshot.
     /// Keep every recognized token unless a sequential line-number gutter
     /// clearly identifies the editor body. No syntax or spelling repair.
     pub fn to_code(&self) -> String {
+        self.format_code(None)
+    }
+
+    /// Format code using the original pixels to resolve ambiguous member
+    /// capitals. The image and word boxes must share an origin.
+    pub fn to_code_with_image(&self, image: &RgbaImage) -> String {
+        let sokol = matches!(self.engine.as_str(), "sokol" | "sokol+local-packs");
+        self.format_code(sokol.then_some(image))
+    }
+
+    fn format_code(&self, image: Option<&RgbaImage>) -> String {
         let mut lines: Vec<_> = self.lines.iter().filter(|l| !l.text.trim().is_empty()).collect();
         lines.sort_unstable_by(|a, b| a.rect.center().y.total_cmp(&b.rect.center().y));
         let h = median(lines.iter().map(|l| l.rect.h)).max(1.0);
-        let rows = word_rows(&lines, h, 1.4 * h);
+        let rows = word_rows(&lines, h, 1.4 * h, RowKind::Code);
         let editor = editor_body(&rows, h);
         let body = editor.as_ref().map_or(0..rows.len(), |e| e.body.clone());
         let words = |i: usize| {
@@ -35,7 +48,7 @@ impl OcrResult {
                 let count = pitch.map_or(1, |step| (dy / step).round().clamp(1.0, 9.0) as usize);
                 out.extend(std::iter::repeat_n('\n', count));
             }
-            append_row(&mut out, words(i), origin, width);
+            append_row(&mut out, words(i), origin, width, image);
         }
         out
     }
@@ -58,7 +71,7 @@ fn character_width(rows: &[Row], h: f32, edge: f32) -> Option<f32> {
     (width >= 1.0 && aligned >= 2 && aligned * 3 >= widths.len() * 2).then_some(width)
 }
 
-fn append_row(out: &mut String, words: &[Cell], origin: f32, width: Option<f32>) {
+fn append_row(out: &mut String, words: &[Cell], origin: f32, width: Option<f32>, image: Option<&RgbaImage>) {
     for (i, word) in words.iter().enumerate() {
         let spaces = match width {
             None => usize::from(i > 0),
@@ -72,8 +85,99 @@ fn append_row(out: &mut String, words: &[Cell], origin: f32, width: Option<f32>)
         // A far-away status label or corrupt box cannot force an arbitrarily
         // large output allocation.
         out.extend(std::iter::repeat_n(' ', spaces.min(256)));
+        let start = out.len();
         out.push_str(word.text);
+        if let (Some(image), Some(pitch)) = (image, width)
+            && let Some(i) = member_case(image, word, pitch)
+        {
+            out[start + i..start + i + 1].make_ascii_lowercase();
+        }
     }
+}
+
+// Some source fonts distinguish C from c and similar pairs mainly by
+// height. Require one separated stroke group per cell, a consistent
+// x-height and a taller ascender in this same identifier.
+fn member_case(image: &RgbaImage, word: &Cell<'_>, pitch: f32) -> Option<usize> {
+    let s = word.text;
+    if !(6..=72).contains(&s.len()) || !(9.0..=64.0).contains(&pitch) {
+        return None;
+    }
+    let (name, field) = s.split_once('.')?;
+    let (&initial, tail) = field.as_bytes().split_first()?;
+    if !b"COSUVWXZ".contains(&initial)
+        || name.len() < 2
+        || tail.len() < 2
+        || !name.bytes().chain(tail.iter().copied()).all(|b| b.is_ascii_lowercase())
+    {
+        return None;
+    }
+    let index = name.len() + 1;
+    let r = word.rect;
+    let (x, y, w, h) = (r.x.round() as u32, r.y.round() as u32, r.w.round() as u32, r.h.round() as u32);
+    if y == 0
+        || !(14..=96).contains(&h)
+        || w > 4096
+        || x.checked_add(w)? > image.width()
+        || y.checked_add(h)? >= image.height()
+        || (w as f32 / s.len() as f32 - pitch).abs() > 0.12 * pitch
+    {
+        return None;
+    }
+    let bg = image.get_pixel(x, y - 1);
+    let ink = |col, row| {
+        let p = image.get_pixel(x + col, row);
+        (0..3).any(|c| p[c].abs_diff(bg[c]) >= 48)
+    };
+    let mut spans = Vec::with_capacity(s.len());
+    let mut start = 0;
+    let (mut top, mut bottom) = (h, 0);
+    for col in 0..=w {
+        if col < w {
+            // A selection edge or neighboring line makes the height ambiguous.
+            if ink(col, y - 1) || ink(col, y + h) {
+                return None;
+            }
+            let mut active = false;
+            for row in 0..h {
+                if ink(col, y + row) {
+                    active = true;
+                    top = top.min(row);
+                    bottom = bottom.max(row + 1);
+                }
+            }
+            if active {
+                continue;
+            }
+        }
+        if top < h {
+            let center = (start + col) as f32 / 2.0;
+            if (center - (spans.len() as f32 + 0.5) * pitch).abs() > 0.32 * pitch {
+                return None;
+            }
+            spans.push((top, bottom));
+            (top, bottom) = (h, 0);
+        }
+        start = col + 1;
+    }
+    if spans.len() != s.len() {
+        return None;
+    }
+    let (top, base) = spans[index];
+    let mut peers = 0;
+    let mut ascender = false;
+    for (c, &(above, below)) in s.bytes().zip(&spans) {
+        if b"acemnorsuvwxz".contains(&c) {
+            if top.abs_diff(above) > 1 || base.abs_diff(below) > 1 {
+                return None;
+            }
+            peers += 1;
+        }
+        if b"bdfhiklt".contains(&c) && base.abs_diff(below) <= 1 && above + 3 <= top {
+            ascender = true;
+        }
+    }
+    (peers >= 3 && ascender && base - top >= 9).then_some(index)
 }
 
 fn row_y(row: &Row) -> f32 {

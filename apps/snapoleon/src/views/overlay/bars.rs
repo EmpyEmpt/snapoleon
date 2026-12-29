@@ -17,7 +17,9 @@ use super::{
 use crate::views::colors::ColorSample;
 
 /// What a bar reports.
+#[derive(Clone, Copy)]
 pub enum BarEvent {
+    Find,
     Action(OverlayAction),
     /// The bar's main button: start recording / start scrolling.
     Confirm,
@@ -28,17 +30,17 @@ pub enum BarEvent {
 
 /// One instant-toolbar button.
 pub struct ActionSpec {
-    pub action: OverlayAction,
+    event: BarEvent,
     icon: &'static str,
     label: &'static str,
     pub hotkey: &'static str,
 }
 
 const fn spec(action: OverlayAction, icon: &'static str, label: &'static str, hotkey: &'static str) -> ActionSpec {
-    ActionSpec { action, icon, label, hotkey }
+    ActionSpec { event: BarEvent::Action(action), icon, label, hotkey }
 }
 
-/// `Copy · Save · Edit · Pin · Upload | Text · QR · Redact | Record · Scroll`, as DESIGN.md lays it out.
+/// `Copy · Save · Edit · Pin · Upload | Find · Text · QR · Redact | Record · Scroll`, as DESIGN.md lays it out.
 pub const GROUPS: [&[ActionSpec]; 3] = [
     &[
         spec(OverlayAction::Copy, icon::COPY, "overlay.action.copy", "CmdOrCtrl+C"),
@@ -48,6 +50,7 @@ pub const GROUPS: [&[ActionSpec]; 3] = [
         spec(OverlayAction::Upload, icon::CLOUD_ARROW_UP, "overlay.action.upload", "U"),
     ],
     &[
+        ActionSpec { event: BarEvent::Find, icon: icon::MAGNIFYING_GLASS, label: "action.find_text", hotkey: "CmdOrCtrl+F" },
         spec(OverlayAction::Text, icon::TEXT_T, "overlay.action.text", "T"),
         spec(OverlayAction::Qr, icon::QR_CODE, "overlay.action.qr", "Q"),
         spec(OverlayAction::Redact, icon::EYE_SLASH, "overlay.action.redact", "R"),
@@ -93,7 +96,7 @@ pub fn instant(ctx: &Context, anchor: Rect, bounds: Rect) -> Option<BarEvent> {
         for group in GROUPS {
             for item in group.iter() {
                 if icon_button(ui, item.icon, &t(item.label), Some(item.hotkey)).clicked() {
-                    event = Some(BarEvent::Action(item.action));
+                    event = Some(item.event);
                 }
             }
             toolbar_separator(ui);
@@ -105,34 +108,38 @@ pub fn instant(ctx: &Context, anchor: Rect, bounds: Rect) -> Option<BarEvent> {
     })
 }
 
-pub fn record(ctx: &Context, anchor: Rect, bounds: Rect, options: &mut RecordOptions) -> Option<BarEvent> {
+pub fn record(ctx: &Context, anchor: Rect, bounds: Rect, options: &mut RecordOptions, live_masks: bool) -> Option<BarEvent> {
     bar(ctx, "snap-bar-record", anchor, bounds, |ui| {
         let mut event = None;
         segmented(ui, &mut options.format, &[(VideoFormat::Mp4, "MP4"), (VideoFormat::Gif, "GIF"), (VideoFormat::Webp, "WebP")]);
         toolbar_separator(ui);
-        // Only MP4 carries sound.
-        ui.add_enabled_ui(options.format == VideoFormat::Mp4, |ui| {
-            let mic = chip_with_icon(
-                ui,
-                icon::MICROPHONE,
-                &t("overlay.record.microphone"),
-                options.microphone && options.format == VideoFormat::Mp4,
-            );
-            if mic.clicked() {
-                options.microphone = !options.microphone;
-                event = Some(BarEvent::Audio);
-            }
-            let system = chip_with_icon(
-                ui,
-                icon::SPEAKER_HIGH,
-                &t("overlay.record.system_audio"),
-                options.system_audio && options.format == VideoFormat::Mp4,
-            );
-            if system.clicked() {
-                options.system_audio = !options.system_audio;
-                event = Some(BarEvent::Audio);
-            }
-        });
+        if live_masks {
+            ui.label(snap_ui::text::body_strong(t("recorder.mask.silent")));
+        } else {
+            // Only MP4 carries sound.
+            ui.add_enabled_ui(options.format == VideoFormat::Mp4, |ui| {
+                let mic = chip_with_icon(
+                    ui,
+                    icon::MICROPHONE,
+                    &t("overlay.record.microphone"),
+                    options.microphone && options.format == VideoFormat::Mp4,
+                );
+                if mic.clicked() {
+                    options.microphone = !options.microphone;
+                    event = Some(BarEvent::Audio);
+                }
+                let system = chip_with_icon(
+                    ui,
+                    icon::SPEAKER_HIGH,
+                    &t("overlay.record.system_audio"),
+                    options.system_audio && options.format == VideoFormat::Mp4,
+                );
+                if system.clicked() {
+                    options.system_audio = !options.system_audio;
+                    event = Some(BarEvent::Audio);
+                }
+            });
+        }
         toolbar_separator(ui);
         if ui.add(Button::new(&t("overlay.record.start")).kind(ButtonKind::Danger).icon(icon::RECORD)).clicked() {
             event = Some(BarEvent::Confirm);

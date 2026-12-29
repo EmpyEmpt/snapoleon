@@ -1,7 +1,7 @@
 //! Tables inside recognised text: detection (the OCR engine writes a detected table as tab-separated rows),
 //! the formats to copy it in, and a rendered preview.
 
-use egui::{CornerRadius, FontId, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
+use egui::{CornerRadius, FontId, Pos2, Rect, Role, ScrollArea, Sense, Stroke, Ui, Vec2, WidgetInfo};
 use snap_ui::{Palette, text::body_strong_style, widgets::util};
 
 use crate::views::library::paint;
@@ -90,7 +90,10 @@ pub fn show(ui: &mut Ui, table: &Table, max_height: f32) {
 
     egui::Frame::new().fill(p.surface).stroke(Stroke::new(1.0, p.border)).corner_radius(10).show(ui, |ui| {
         ScrollArea::both().max_height(max_height).auto_shrink([true, true]).show(ui, |ui| {
-            let (rect, _) = ui.allocate_exact_size(size.max(Vec2::new(ui.available_width(), 0.0)), Sense::hover());
+            let (rect, table_node) = ui.allocate_exact_size(size.max(Vec2::new(ui.available_width(), 0.0)), Sense::hover());
+            // Screen readers need the full cells, including the ends of visually truncated values.
+            table_node.widget_info(|| WidgetInfo::labeled(Role::Label, true, table.tsv()));
+            let extra = (rect.width() - size.x).max(0.0) / table.cols.max(1) as f32;
             let painter = ui.painter();
             let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), ROW_H));
             painter.rect_filled(header, CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 }, p.surface_2);
@@ -98,10 +101,11 @@ pub fn show(ui: &mut Ui, table: &Table, max_height: f32) {
             for (r, row) in table.rows.iter().enumerate() {
                 let mut x = rect.left();
                 for (c, cell) in row.iter().enumerate() {
-                    let galley = paint::elided(ui, cell, font_for(r, &body, &strong), p.text, widths[c] - CELL_PAD * 2.0);
+                    let width = widths[c] + extra;
+                    let galley = paint::elided(ui, cell, font_for(r, &body, &strong), p.text, width - CELL_PAD * 2.0);
                     let at = Pos2::new(x + CELL_PAD, y + (ROW_H - galley.size().y) / 2.0);
                     ui.painter().galley(util::snap(ui, at), galley, p.text);
-                    x += widths[c];
+                    x += width;
                     if c + 1 < table.cols {
                         ui.painter().vline(x - 0.5, y..=y + ROW_H, Stroke::new(1.0, p.border));
                     }

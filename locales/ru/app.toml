@@ -3,6 +3,9 @@
 [app]
 countdown = "Снимок через {n}"
 
+[app.dev]
+preview_usage = "Для фонового просмотра в macOS укажите путь к PNG в SNAPOLEON_DEV_SHOT и уберите SNAPOLEON_DEV_SHARED_DATA. Для работы в окне укажите SNAPOLEON_DEV_FOREGROUND=1."
+
 [app.tray]
 tooltip = "Snapoleon"
 tooltip_recording = "Snapoleon: идёт запись"

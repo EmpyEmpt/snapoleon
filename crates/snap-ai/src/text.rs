@@ -84,6 +84,7 @@ pub fn language_name(code: &str) -> String {
         "ar" => "Arabic",
         "he" => "Hebrew",
         "hi" => "Hindi",
+        "bn" => "Bengali",
         "id" => "Indonesian",
         "vi" => "Vietnamese",
         "th" => "Thai",

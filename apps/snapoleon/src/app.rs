@@ -85,6 +85,9 @@ pub struct App {
     /// Commands queued by the current callback; drained by [`App::flush`].
     pub(crate) cmds: Vec<Command>,
     pub(crate) toast_actions: ToastActions,
+    /// Collect only diagnostics from a background start. Subsequent capture actions keep their normal feedback.
+    pub(crate) defer_startup_notices: bool,
+    pub(crate) startup_notices: Vec<Notice>,
     /// The focused app window that can show toasts.
     pub(crate) focused: Option<WindowKey>,
     /// The app window that last had focus; the progress pill lives there.
@@ -122,6 +125,8 @@ impl App {
             slots: HashMap::new(),
             cmds: Vec::new(),
             toast_actions: ToastActions::default(),
+            defer_startup_notices: false,
+            startup_notices: Vec::new(),
             focused: None,
             host: None,
             progress: None,
@@ -196,6 +201,10 @@ impl App {
 
     /// Process queued commands until none are left.
     pub(crate) fn flush(&mut self, sh: &mut Shell<AppEvent>) {
+        if sh.offscreen() {
+            self.cmds.clear();
+            return;
+        }
         logging::settle();
         for _ in 0..16 {
             let cmds = std::mem::take(&mut self.cmds);
@@ -306,6 +315,7 @@ impl App {
         let dev = startup.dev.is_some();
         // A login item gets no `--background` on macOS; the launch event says it instead, and only now.
         let background = startup.background || snap_platform::autostart::launched_at_login();
+        let quiet_start = cfg!(target_os = "macos") && background && !dev;
         // Before anything can post a notification, and while the app is still finishing its launch, so a click on a
         // notification that launched the app is delivered.
         snap_platform::notify::init({
@@ -325,12 +335,13 @@ impl App {
                 Ok(server) => self.ipc = Some(server),
                 Err(e) if snap_platform::ipc::is_already_running(&e) => {
                     tracing::info!("another instance won the race; forwarding");
-                    ipc::forward(startup.request, startup.background);
+                    ipc::forward(startup.request, background);
                     sh.quit();
                     return;
                 }
                 Err(e) => tracing::warn!("single-instance IPC unavailable: {e}"),
             }
+            self.defer_startup_notices = quiet_start;
             self.start_hotkeys(sh);
             self.start_tray(sh);
             self.reconcile_autostart();
@@ -374,9 +385,12 @@ impl App {
             self.notice(sh, notice);
         }
 
+        self.defer_startup_notices = false;
         if dev {
             self.dev_start(sh);
-        } else if !self.settings.general.first_run_done {
+        } else if !self.settings.general.first_run_done && !quiet_start {
+            // Neither login nor a background restart should raise onboarding over another application.
+            // A later click still opens it via IPC/reopen until setup is complete.
             self.cmds.push(Command::OpenOnboarding);
         } else if startup.request.is_none() && !background && !sh.launched_to_open() {
             // A launch to open a document or a link (macOS) is not a plain launch: that request follows instead.
@@ -412,10 +426,19 @@ impl App {
 
 impl ShellApp<AppEvent> for App {
     fn init(&mut self, sh: &mut Shell<AppEvent>) {
-        self.start(sh);
+        if sh.offscreen() {
+            // No notification registration, app menu, global hotkeys or IPC in a preview.
+            self.dev_start(sh);
+        } else {
+            self.start(sh);
+        }
     }
 
     fn event(&mut self, sh: &mut Shell<AppEvent>, event: AppEvent) {
+        // Views can receive asynchronous results, but cannot dispatch app actions.
+        if sh.offscreen() && !matches!(event, AppEvent::ViewMsg { .. }) {
+            return;
+        }
         match event {
             AppEvent::Hotkey(index) => self.on_hotkey(sh, index),
             AppEvent::Tray(event) => self.on_tray(sh, event),
@@ -476,6 +499,16 @@ impl ShellApp<AppEvent> for App {
                 if let Some(command) = self.toast_actions.take(&id) {
                     self.cmds.push(command);
                 }
+            }
+            // Present the crash report and settings warning before any hotkey conflicts. Feed them
+            // one at a time so a long list cannot evict earlier diagnostics from the toast stack.
+            if !self.startup_notices.is_empty()
+                && self.focused == Some(win)
+                && slot.toasts.is_empty()
+                && sh.app_active()
+                && let Some(notice) = self.startup_notices.pop()
+            {
+                self.notice(sh, notice);
             }
         }
         self.flush(sh);

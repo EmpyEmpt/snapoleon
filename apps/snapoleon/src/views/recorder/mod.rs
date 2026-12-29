@@ -30,6 +30,7 @@ use crate::{commands::Command, notices::error_text};
 mod countdown;
 mod frames;
 mod hud;
+mod privacy;
 
 pub const TAG: &str = "recorder";
 const FRAME_TAG: &str = "recorder-frame";
@@ -64,12 +65,17 @@ pub fn open(cx: &mut OpenCx, input: RecorderInput) {
         cx.notify(Notice { kind: NoticeKind::Warning, title: t("app.recording.already").into_owned(), ..Notice::default() });
         return;
     }
-    let area = target_rect(&input.target);
+    let preview = cx.shell.offscreen();
+    let area = if preview { None } else { target_rect(&input.target) };
     let monitors = cx.shell.monitors();
     let anchor = area.map_or(Point::default(), |r| Point::new(r.x + r.w as i32 / 2, r.y + r.h as i32 / 2));
     let (screen, scale) = monitors.iter().copied().find(|(m, _)| m.contains(anchor)).or(monitors.first().copied()).unwrap_or_default();
-    let options = cx.engine.record_options(input.target.clone(), input.format);
-    let countdown = cx.settings.recording.countdown_secs;
+    let mut options = cx.engine.record_options(input.target.clone(), input.format);
+    let live_masks = cx.settings.recording.live_masks;
+    if live_masks {
+        options = options.without_audio_and_overlays();
+    }
+    let countdown = if preview { 0 } else { cx.settings.recording.countdown_secs };
     let stop_hotkey =
         cx.settings.hotkeys.iter().find(|b| b.enabled && b.action == snap_core::hotkey::Action::StopRecording).map(|b| b.accel.clone());
 
@@ -96,9 +102,17 @@ pub fn open(cx: &mut OpenCx, input: RecorderInput) {
     };
     let view = RecorderView {
         options,
+        live_masks,
+        detector: None,
         shared: shared.clone(),
         area,
-        phase: Phase::Countdown { began: Instant::now(), secs: countdown },
+        phase: if preview {
+            Phase::Preview
+        } else if live_masks {
+            Phase::Preparing { secs: countdown }
+        } else {
+            Phase::Countdown { began: Instant::now(), secs: countdown }
+        },
         recorder: None,
         stop_hotkey,
         level: 0.0,
@@ -109,7 +123,10 @@ pub fn open(cx: &mut OpenCx, input: RecorderInput) {
         hide_while_recording,
         minimized: false,
     };
-    cx.open(spec, view);
+    let pill = cx.open(spec, view);
+    if live_masks && !preview {
+        cx.post(pill, Msg::Prepare);
+    }
 
     // The pill is the session's first window; the rest hang off it.
     // Edges inside a recorded monitor would end up in the picture when the OS cannot hide them.
@@ -189,6 +206,12 @@ struct Shared {
 }
 
 enum Phase {
+    /// Render a synthetic timer without creating a capture session or requesting permissions.
+    Preview,
+    /// Only a synthetic title is inspected. Cancellation here must never start capture.
+    Preparing {
+        secs: u32,
+    },
     Countdown {
         began: Instant,
         secs: u32,
@@ -214,10 +237,13 @@ enum Fix {
     /// The OS permission to ask for.
     Permission(Perm),
     SettingsPage,
+    Privacy,
 }
 
 /// Results of work done off the UI thread.
 enum Msg {
+    Prepare,
+    Prepared(Result<privacy::Detector>),
     /// The recorder, and the desktop icons held hidden for it (hiding them is slow on macOS, so the worker does it).
     Started(Result<Recorder>, Option<snap_capture::DesktopIconsGuard>),
     Finished(Result<Finished>),
@@ -232,6 +258,8 @@ struct Finished {
 
 struct RecorderView {
     options: RecordOptions,
+    live_masks: bool,
+    detector: Option<privacy::Detector>,
     shared: Rc<Shared>,
     /// The recorded area, for the history context.
     area: Option<Rect>,
@@ -264,11 +292,19 @@ impl RecorderView {
 
     /// The countdown is over (or there was none): ask the OS for what is needed and start on a worker.
     fn begin(&mut self, cx: &mut ViewCx) {
+        if cx.shell.offscreen() {
+            self.phase = Phase::Preview;
+            return;
+        }
         if let Some(tile) = self.shared.tile.take() {
             cx.shell.close(tile);
         }
         self.shared.count.set(None);
         self.phase = Phase::Starting;
+        let detector = self.detector.take();
+        if self.live_masks && detector.is_none() {
+            return self.fail(cx, Failure { message: t("recorder.mask.unavailable").into_owned(), fix: None });
+        }
         if let Some(failure) = preflight(&self.options) {
             return self.fail(cx, failure);
         }
@@ -278,7 +314,11 @@ impl RecorderView {
             std::iter::once(cx.win).chain(self.shared.frames.borrow().iter().copied()).filter_map(|win| cx.shell.native_id(win)).collect();
         cx.spawn(move || {
             let icons = snap_engine::icons_hidden(&settings);
-            Msg::Started(snap_record::start(options), icons)
+            let result = match detector {
+                Some(cover) => snap_record::start_masked(options, cover),
+                None => snap_record::start(options),
+            };
+            Msg::Started(result, icons)
         });
     }
 
@@ -311,7 +351,7 @@ impl RecorderView {
 
     fn stop(&mut self, cx: &mut ViewCx) {
         match self.phase {
-            Phase::Countdown { .. } | Phase::Failed => cx.close(),
+            Phase::Preview | Phase::Preparing { .. } | Phase::Countdown { .. } | Phase::Failed => cx.close(),
             Phase::Starting => self.stop_when_started = true,
             Phase::Recording => {
                 let Some(recorder) = self.recorder.take() else { return };
@@ -319,7 +359,8 @@ impl RecorderView {
                 self.close_session(cx);
                 self.icons = None;
                 let (engine, probe) = (cx.engine.clone(), self.area.map(|r| Point::new(r.x + r.w as i32 / 2, r.y + r.h as i32 / 2)));
-                cx.spawn(move || Msg::Finished(finish(&engine, recorder, probe)));
+                let masked = self.live_masks;
+                cx.spawn(move || Msg::Finished(finish(&engine, recorder, probe, masked)));
             }
             Phase::Saving { .. } => {}
         }
@@ -411,6 +452,24 @@ impl View for RecorderView {
         };
         let Ok(msg) = msg.downcast::<Msg>() else { return };
         match *msg {
+            Msg::Prepare => {
+                if cx.shell.offscreen() || !matches!(self.phase, Phase::Preparing { .. }) {
+                    return;
+                }
+                if cx.settings.privacy.redact_kinds.is_empty() {
+                    return self.fail(cx, Failure { message: t("recorder.mask.empty").into_owned(), fix: Some(Fix::Privacy) });
+                }
+                let settings = cx.settings.clone();
+                cx.spawn(move || Msg::Prepared(privacy::detector(settings)));
+            }
+            Msg::Prepared(result) => {
+                let Phase::Preparing { secs } = self.phase else { return };
+                let Ok(detector) = result else {
+                    return self.fail(cx, Failure { message: t("recorder.mask.unavailable").into_owned(), fix: None });
+                };
+                self.detector = Some(detector);
+                self.phase = Phase::Countdown { began: Instant::now(), secs };
+            }
             Msg::Started(Ok(recorder), icons) => {
                 self.icons = icons;
                 self.recorder = Some(recorder);
@@ -446,6 +505,19 @@ impl View for RecorderView {
 impl RecorderView {
     fn finished(&mut self, cx: &mut ViewCx, done: Finished) {
         let Finished { recording, copied } = done;
+        if self.live_masks {
+            cx.notify(Notice {
+                kind: NoticeKind::Warning,
+                title: t("recorder.done.saved").into_owned(),
+                body: t("recorder.mask.review").into_owned(),
+                file: Some(recording.path.clone()),
+                ..Notice::default()
+            });
+            if recording.format == VideoFormat::Mp4 {
+                cx.push(Command::OpenVideoEditor { path: recording.path });
+            }
+            return cx.close();
+        }
         match recording.format {
             VideoFormat::Mp4 => cx.push(Command::OpenVideoEditor { path: recording.path }),
             VideoFormat::Gif | VideoFormat::Webp => {
@@ -459,13 +531,15 @@ impl RecorderView {
 }
 
 /// Stop the recorder, record the file in history and, for animated formats, put it on the clipboard.
-fn finish(engine: &snap_engine::Engine, recorder: Recorder, probe: Option<Point>) -> Result<Finished> {
+fn finish(engine: &snap_engine::Engine, recorder: Recorder, probe: Option<Point>, masked: bool) -> Result<Finished> {
     let recording = recorder.stop()?;
+    let probe = if masked { None } else { probe };
     let context = probe.map_or_else(CaptureContext::default, |p| engine.context_at(p));
     if let Err(e) = engine.add_recording(&recording, context) {
         tracing::warn!("recording not added to history: {e}");
     }
-    let copied = recording.format != VideoFormat::Mp4
+    let copied = !masked
+        && recording.format != VideoFormat::Mp4
         && snap_platform::clipboard::set_files(std::slice::from_ref(&recording.path)).map_err(|e| tracing::warn!("clipboard: {e}")).is_ok();
     Ok(Finished { recording, copied })
 }
@@ -514,5 +588,6 @@ fn apply_fix(cx: &mut ViewCx, fix: Fix) {
     match fix {
         Fix::Permission(perm) => permissions::open_settings(perm),
         Fix::SettingsPage => cx.push(Command::OpenSettings { page: Some(SettingsPage::Recording) }),
+        Fix::Privacy => cx.push(Command::OpenSettings { page: Some(SettingsPage::Privacy) }),
     }
 }

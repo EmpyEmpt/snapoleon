@@ -65,6 +65,17 @@ fn run_headless(cli: Cli) -> ExitCode {
 
 fn run_gui(request: Option<snap_core::ipc::Request>, background: bool, mut settings: Settings) -> ExitCode {
     let dev = dev::Dev::from_env();
+    // Reject malformed previews before any IPC or LaunchServices dispatch.
+    #[cfg(target_os = "macos")]
+    let preview = if dev::offscreen() {
+        let Some(output) = dev.as_ref().and_then(dev::Dev::preview_output) else {
+            eprintln!("{}", snap_core::t("app.dev.preview_usage"));
+            return ExitCode::from(2);
+        };
+        Some(output)
+    } else {
+        None
+    };
     // The dev harness never talks to (or replaces) the installed app.
     if dev.is_none() && snap_platform::ipc::instance_running() {
         init_logging(logging::Sink::Console);
@@ -101,11 +112,24 @@ fn run_gui(request: Option<snap_core::ipc::Request>, background: bool, mut setti
     }
     theme::apply(&settings.general, dev.as_ref().and_then(|d| d.dark));
 
-    let engine = Engine::new(settings);
+    let engine = if dev::offscreen() { dev::preview_engine(settings) } else { Engine::new(settings) };
     let mut config = ShellConfig::new(APP_ID);
     config.accessory = true;
     config.theme_init = Box::new(theme::init);
     let app = App::new(Startup { engine, policy, request, background, dev });
+    #[cfg(target_os = "macos")]
+    if let Some((path, delay)) = preview {
+        return match dev::preview(config, app, &path, delay) {
+            Ok(()) => {
+                println!("{}", path.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{}", notices::error_text(&e));
+                ExitCode::FAILURE
+            }
+        };
+    }
     match snap_shell::run(config, app) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

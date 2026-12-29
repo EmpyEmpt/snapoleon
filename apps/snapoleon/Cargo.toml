@@ -40,6 +40,7 @@ snap-shell.workspace = true
 snap-engine.workspace = true
 
 egui.workspace = true
+unicode-segmentation = "1.13"
 image.workspace = true
 crossbeam-channel.workspace = true
 parking_lot.workspace = true
@@ -54,6 +55,11 @@ chrono.workspace = true
 clap = { version = "4", default-features = false, features = ["std"] }
 # Native file dialogs. Linux goes through the xdg-desktop-portal, so no GTK is linked.
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-text = "0.3"
 
 [build-dependencies]
 embed-resource = "3"

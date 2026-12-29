@@ -33,6 +33,13 @@ impl Session {
         if input.pressed_key(Key::Escape) || self.lost_activation(cx.shell.app_active(), input, ctx) || self.abandoned(input, ctx) {
             return Some(Finish::Cancel);
         }
+        if self.find.is_some() {
+            return None;
+        }
+        if self.mode() == OverlayMode::Find || (self.mode().can_find() && !self.sel.is_dragging() && input.hotkey(Key::F, true, false)) {
+            self.start_find(cx);
+            return None;
+        }
         if input.pressed_key(Key::Enter) || input.arrows != (0, 0) {
             self.engaged = true;
         }
@@ -56,6 +63,10 @@ impl Session {
     pub fn bar_event(&mut self, cx: &mut ViewCx, event: BarEvent) -> Option<Finish> {
         let (rect, kind) = (self.sel.rect?, self.sel.kind);
         match event {
+            BarEvent::Find => {
+                self.start_find(cx);
+                None
+            }
             BarEvent::Action(action) => Some(Finish::Action(action, rect, kind)),
             BarEvent::Confirm => Some(Finish::Selected(rect, kind)),
             BarEvent::Close => Some(Finish::Cancel),

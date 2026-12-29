@@ -1,4 +1,7 @@
 [vision.error]
+source = "Choose one window, capture_id or path."
+selector = "Supply query, role or element to select a target."
+baseline = "Compare two complete files or two observations of the same window and region. Use the same privacy settings."
 image = "Could not prepare the image for Apple Vision."
 flag = "{name} must be true or false."
 query = "Enter a non-empty string to look for in the image."

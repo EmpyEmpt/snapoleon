@@ -30,8 +30,8 @@
 
 Snapoleon is a screenshot tool that stays out of your way. Press a shortcut, drag over what you want, and a small
 toolbar appears right under your selection: copy it, save it, mark it up, pin it on top of your other windows, read
-the text in it or record that area as a video. Everything happens on your computer. Nothing is uploaded unless you
-add a place to upload to.
+the text in it or record that area as a video. Screen recognition and copying run locally. Uploads and translation
+use services you configure.
 
 It is a single small native app, written entirely in Rust. No Electron, no browser engine, no background services.
 
@@ -57,7 +57,7 @@ All files are on the [latest release](https://github.com/EmpyEmpt/snapoleon/rele
 
 - **Region, window, whole screen, or one button.** The screen freezes the moment you press the shortcut, so menus
   and tooltips stay put while you aim. Hover a window to grab it whole, press **F** for the full monitor.
-- **An instant toolbar** under the selection: Copy, Save, Edit, Pin, Upload, Recognize text, Scan QR, Redact, Record.
+- **An instant toolbar** under the selection: Copy, Save, Edit, Pin, Upload, Find, Recognize text, Scan QR, Redact, Record.
 - **Pixel-precise** with a magnifier, crosshair and live color readout. Arrow keys nudge the selection.
 - **Scrolling capture** for long pages, **delayed capture** with a countdown, a color picker and an on-screen ruler.
 - **Retina-correct.** Copies and saved files keep their real size, so a capture pastes into a chat or a document at
@@ -89,9 +89,21 @@ let old captures clean themselves up after a while if you like.
   <img src="docs/images/text.png" width="520" alt="Recognized text from a screenshot in English and Russian, with the links it contains">
 </p>
 
-Select an area and get its text: copy it, translate it, open the links in it. Tables come out as tables. On a Mac
-and on Windows this uses the text recognition built into the system, so it works offline and supports many
-languages. QR codes and barcodes are read the same way.
+Choose **Find and select on screen** from the tray to search a frozen snapshot of your displays.
+You can assign a global shortcut in **Settings → Hotkeys**. To search just one area, select it
+during a region capture and press **Cmd/Ctrl+F**. In the search field, **Enter** and **Shift+Enter**
+move between matches. Reopen Find to read a changed screen.
+
+Click a word, double-click a line or drag through text. Hold **Option** on Mac or **Alt** on Windows and Linux
+while dragging to select a rectangular block. **Code** estimates indentation. When Snapoleon detects a table,
+choose **Table** for spreadsheet cells or **Markdown** for a text table. Check the preview and press
+**Cmd/Ctrl+C** to copy. Recognition runs locally.
+
+For changing text such as subtitles, choose **Translate on screen** and draw a box inside one window.
+**Translate** sends the selected text once to the configured translation service. **Go live** opens a movable
+translation pin over the source and sends the initial text and changes it detects in that box. The same window can
+show new content, so pause or close the pin before switching tabs or documents. Moving or resizing the
+source window stops updates. QR codes and barcodes have a separate scan action.
 
 ### Record your screen
 
@@ -100,7 +112,7 @@ clicks and the keys you press. Trim the result and export it to fit a size limit
 
 ### Private by default
 
-- Nothing leaves your computer until you set up a destination, and you choose which.
+- Choose where to upload images and which service, if any, can translate text.
 - Automatic redaction finds email addresses, card numbers, API keys and tokens and blurs them for you, and can be
   forced on before anything is uploaded.
 - Passwords and tokens are kept in the system keychain, never in a settings file.

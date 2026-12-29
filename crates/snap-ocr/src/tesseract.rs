@@ -154,6 +154,7 @@ pub(crate) fn recognize(img: &RgbaImage, s: &OcrSettings) -> Result<OcrResult> {
         lines: parse_tsv(&String::from_utf8_lossy(&out.stdout)),
         language: (!packs.is_empty()).then(|| packs.join("+")),
         engine: "tesseract".into(),
+        provisional: false,
     })
 }
 
@@ -201,7 +202,14 @@ fn parse_tsv(tsv: &str) -> Vec<OcrLine> {
             }
             _ => {
                 current = Some(key);
-                lines.push(OcrLine { text: word.text.clone(), rect: word.rect, words: vec![word] });
+                lines.push(OcrLine {
+                    text: word.text.clone(),
+                    rect: word.rect,
+                    words: vec![word],
+                    language: None,
+                    script: None,
+                    language_confidence: None,
+                });
             }
         }
     }

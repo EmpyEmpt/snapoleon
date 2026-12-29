@@ -3,6 +3,9 @@
 [app]
 countdown = "Capturing in {n}"
 
+[app.dev]
+preview_usage = "Set SNAPOLEON_DEV_SHOT to a PNG path and unset SNAPOLEON_DEV_SHARED_DATA for a private macOS preview. Use SNAPOLEON_DEV_FOREGROUND=1 only for interactive use."
+
 [app.tray]
 tooltip = "Snapoleon"
 tooltip_recording = "Snapoleon: recording"

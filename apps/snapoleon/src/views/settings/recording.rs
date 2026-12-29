@@ -37,6 +37,7 @@ fn body(ui: &mut Ui, rc: &mut Rows, cx: &mut ViewCx, r: &mut RecordingSettings) 
 
     rc.section(ui, &s("recording.section.output"), |ui, rc| {
         rc.segments(ui, "recording.format", &mut r.format, &formats);
+        rc.toggle(ui, "recording.live_masks", &mut r.live_masks);
         rc.choice(ui, "recording.fps", &mut r.fps, &fps);
         rc.choice(ui, "recording.gif_fps", &mut r.gif_fps, &gif_fps);
         rc.choice(ui, "recording.bitrate", &mut r.bitrate, &bitrate);
@@ -44,16 +45,20 @@ fn body(ui: &mut Ui, rc: &mut Rows, cx: &mut ViewCx, r: &mut RecordingSettings) 
         rc.number(ui, "recording.countdown_secs", &mut r.countdown_secs, 0..=10, &t("settings.recording.secs_unit"));
     });
 
-    rc.section(ui, &s("recording.section.audio"), |ui, rc| {
-        rc.toggle(ui, "recording.system_audio", &mut r.system_audio);
-        rc.toggle(ui, "recording.microphone", &mut r.microphone);
-        rc.choice(ui, "recording.mic_device", &mut r.mic_device, &mics);
-    });
+    if !r.live_masks {
+        rc.section(ui, &s("recording.section.audio"), |ui, rc| {
+            rc.toggle(ui, "recording.system_audio", &mut r.system_audio);
+            rc.toggle(ui, "recording.microphone", &mut r.microphone);
+            rc.choice(ui, "recording.mic_device", &mut r.mic_device, &mics);
+        });
+    }
 
     rc.section(ui, &s("recording.section.overlays"), |ui, rc| {
         rc.toggle(ui, "recording.show_cursor", &mut r.show_cursor);
-        rc.toggle(ui, "recording.highlight_clicks", &mut r.highlight_clicks);
-        rc.toggle(ui, "recording.show_keystrokes", &mut r.show_keystrokes);
+        if !r.live_masks {
+            rc.toggle(ui, "recording.highlight_clicks", &mut r.highlight_clicks);
+            rc.toggle(ui, "recording.show_keystrokes", &mut r.show_keystrokes);
+        }
     });
 
     rc.section(ui, &s("recording.section.encoding"), |ui, rc| {

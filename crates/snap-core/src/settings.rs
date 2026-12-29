@@ -531,6 +531,8 @@ pub struct RecordingSettings {
     pub show_cursor: bool,
     pub highlight_clicks: bool,
     pub show_keystrokes: bool,
+    /// GUI recording only. Cover locally detected private text before encoding a silent recording.
+    pub live_masks: bool,
     pub countdown_secs: u32,
     pub encoder: EncoderPref,
     pub max_gif_width: u32,
@@ -551,6 +553,7 @@ impl Default for RecordingSettings {
             show_cursor: true,
             highlight_clicks: true,
             show_keystrokes: false,
+            live_masks: false,
             countdown_secs: 3,
             encoder: EncoderPref::Auto,
             max_gif_width: 960,

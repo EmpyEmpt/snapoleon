@@ -92,7 +92,11 @@ fn report() -> Value {
         "signature": signature,
         "host_app": host_app,
         "portable": paths::is_portable(),
-        "ocr": { "sokol_compiled": snap_ocr::sokol_compiled(), "model_step": snap_ocr::sokol_model_step() },
+        "ocr": {
+            "sokol_compiled": snap_ocr::sokol_compiled(),
+            "model_step": snap_ocr::sokol_model_step(),
+            "sokol_languages": snap_ocr::sokol_languages(),
+        },
         "on_path": on_path(),
         "paths": {
             "settings": paths::settings_file(),

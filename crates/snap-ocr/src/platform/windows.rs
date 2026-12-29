@@ -168,10 +168,17 @@ fn run(engine: &OcrEngine, bitmap: &SoftwareBitmap) -> Result<OcrResult> {
             });
         }
         let Some(rect) = words.iter().map(|w| w.rect).reduce(union) else { continue };
-        lines.push(OcrLine { text: line.Text().map_err(win)?.to_string(), rect, words });
+        lines.push(OcrLine {
+            text: line.Text().map_err(win)?.to_string(),
+            rect,
+            words,
+            language: None,
+            script: None,
+            language_confidence: None,
+        });
     }
     let language = engine.RecognizerLanguage().ok().map(|l| tag(&l));
-    Ok(OcrResult { lines, language, engine: "windows".into() })
+    Ok(OcrResult { lines, language, engine: "windows".into(), provisional: false })
 }
 
 fn union(a: RectF, b: RectF) -> RectF {

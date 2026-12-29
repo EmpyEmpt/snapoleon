@@ -11,6 +11,7 @@ use snap_ui::{
     text::{self, body_style, caption_style},
     widgets::{Button, ButtonKind, badge, dropdown, empty_state, icon_button, spinner, tooltip, util},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     Chrome, OpenCx, View, ViewCx,
@@ -19,14 +20,24 @@ use super::{
 };
 use crate::{commands::Command, views::settings::SettingsPage};
 
-mod table;
+#[cfg(target_os = "macos")]
+pub(super) mod native;
+pub(super) mod table;
 
 use table::Table;
+
+/// Hebrew and Arabic letters, excluding digits which still advance to the right.
+pub(super) fn is_rtl(c: char) -> bool {
+    c.is_alphabetic() && matches!(c as u32, 0x590..=0x8FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFC)
+}
 
 pub const TAG: &str = "text";
 
 /// Languages offered for translation, as the ISO codes the translation services take.
-const LANGUAGES: [&str; 12] = ["en", "ru", "de", "fr", "es", "it", "pt", "pl", "uk", "tr", "zh", "ja"];
+pub(super) const LANGUAGES: [&str; 24] = [
+    "en", "ru", "de", "fr", "es", "it", "pt", "pl", "uk", "tr", "zh", "ja", "ko", "nl", "vi", "id", "cs", "sv", "ro", "ar", "hi", "bn",
+    "th", "he",
+];
 const MARGIN: f32 = 16.0;
 /// Narrower than this the source and the translation stack instead of sitting side by side.
 const SIDE_BY_SIDE: f32 = 700.0;
@@ -42,6 +53,23 @@ pub fn translation_ready(settings: &snap_core::Settings) -> bool {
         TranslateProvider::Ai => settings.ai.enabled && !settings.ai.endpoint.trim().is_empty() && !settings.ai.model.trim().is_empty(),
         TranslateProvider::LibreTranslate { .. } | TranslateProvider::DeepL { .. } => true,
     }
+}
+
+fn target_name(code: &str) -> String {
+    if LANGUAGES.contains(&code) { t(&format!("text.lang.{code}")).into_owned() } else { code.to_owned() }
+}
+
+/// Keep configured regional targets (such as zh-Hant) even if they are
+/// outside the common list. Opening a result must never retarget translation.
+pub(super) fn target_dropdown(ui: &mut Ui, target: &mut String) -> egui::Response {
+    let mut names: Vec<_> = LANGUAGES.iter().map(|code| ((*code).to_owned(), target_name(code))).collect();
+    if !target.is_empty() && !LANGUAGES.contains(&target.as_str()) {
+        names.push((target.clone(), target.clone()));
+    }
+    let options: Vec<_> = names.iter().map(|(code, name)| (code.clone(), name.as_str())).collect();
+    let label = t("text.translate_to");
+    ui.label(text::dim(label.as_ref()));
+    util::with_control_name(ui, &label, |ui| dropdown(ui, "text-target", target, &options))
 }
 
 /// Like [`open`], with decoded QR codes and barcodes listed above the text.
@@ -87,7 +115,7 @@ struct TextView {
 
 impl TextView {
     fn new(title: String, text: String, codes: Vec<Code>, target: String) -> Self {
-        let target = if LANGUAGES.contains(&target.as_str()) { target } else { LANGUAGES[0].to_owned() };
+        let target = if target.trim().is_empty() { LANGUAGES[0].to_owned() } else { target };
         Self {
             title,
             text,
@@ -146,7 +174,7 @@ impl TextView {
                 self.text.chars().skip(a.min(b)).take(a.abs_diff(b)).collect::<String>()
             });
         let text = selected.unwrap_or_else(|| self.text.clone());
-        text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect()
+        text.split_whitespace().collect::<Vec<_>>().join(" ").graphemes(true).take(300).collect()
     }
 
     fn open_as_file(&self, cx: &ViewCx) {
@@ -167,9 +195,9 @@ impl TextView {
         let ui = &mut inner;
         ui.set_clip_rect(ui.clip_rect().intersect(area.expand(MARGIN)));
 
-        snap_ui::ensure_cjk(ui.ctx(), &self.text);
+        snap_ui::ensure_text_fonts(ui.ctx(), &self.text);
         if let Some(translation) = &self.translation {
-            snap_ui::ensure_cjk(ui.ctx(), &translation.text);
+            snap_ui::ensure_text_fonts(ui.ctx(), &translation.text);
         }
         self.analyze();
         self.toolbar(ui, cx);
@@ -254,11 +282,7 @@ impl TextView {
         let has_text = !self.text.trim().is_empty();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(text::dim(t("text.translate_to")));
-            let names: Vec<String> = LANGUAGES.iter().map(|code| t(&format!("text.lang.{code}")).into_owned()).collect();
-            let options: Vec<(String, &str)> =
-                LANGUAGES.iter().zip(&names).map(|(code, name)| ((*code).to_owned(), name.as_str())).collect();
-            dropdown(ui, "text-target", &mut self.target, &options);
+            target_dropdown(ui, &mut self.target);
             if self.translating {
                 spinner(ui);
                 ui.label(text::dim(t("text.translating")));
@@ -307,8 +331,7 @@ impl TextView {
             });
         };
         let source_header = t("text.source").into_owned();
-        let target_name = t(&format!("text.lang.{}", translation.target)).into_owned();
-        let header = tf("text.translation_title", &[("lang", &target_name)]);
+        let header = tf("text.translation_title", &[("lang", &target_name(&translation.target))]);
         let (edit_id, mono) = (self.edit_id, self.mono);
         let (text, translated) = (&mut self.text, &mut translation.text);
         if side_by_side {
@@ -435,8 +458,8 @@ impl TextView {
 
     fn stats(&self, ui: &mut Ui) {
         let p = Palette::of(ui);
-        let chars = self.text.chars().count();
-        let words = self.text.split_whitespace().count();
+        let chars = self.text.graphemes(true).count();
+        let words = self.text.unicode_words().count();
         let lines = if self.text.is_empty() { 0 } else { self.text.lines().count() };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -548,6 +571,11 @@ fn edit_area(ui: &mut Ui, id: Id, content: &mut String, mono: bool, size: Vec2) 
     let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
     let style = if mono { text::mono() } else { body_style() };
     ScrollArea::vertical().id_salt(id.with("scroll")).auto_shrink([false, false]).show(&mut child, |ui| {
+        #[cfg(target_os = "macos")]
+        if !focused && native::label(ui, content, mono) {
+            ui.interact(inner, id, Sense::focusable_noninteractive());
+            return;
+        }
         let edit = TextEdit::multiline(content)
             .id(id)
             .frame(Frame::NONE)

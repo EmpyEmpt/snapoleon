@@ -255,12 +255,15 @@ fn handle_message<'scope, W: Write + Send>(
             let (tool, limit, busy) = match name {
                 "watch_window" => ("watch_window", MAX_WATCHES, "mcp.transport.busy"),
                 "ocr_image" => ("ocr_image", MAX_OCR, "mcp.transport.ocr_busy"),
+                "look" => ("look", MAX_OCR, "mcp.transport.ocr_busy"),
+                "find" => ("find", MAX_OCR, "mcp.transport.ocr_busy"),
                 _ => return Some(call(tools, &id, name, &args, &AtomicBool::new(false))),
             };
             let cancelled = Arc::new(AtomicBool::new(false));
             {
                 let mut state = session.lock();
-                if state.jobs.values().filter(|job| job.tool == tool).count() >= limit {
+                // Look and find use the same local recognizer as standalone OCR.
+                if state.jobs.values().filter(|job| (job.tool == "watch_window") == (tool == "watch_window")).count() >= limit {
                     return Some(error_reply(id, SERVER_BUSY, t(busy)));
                 }
                 state.jobs.insert(id.clone(), Job { tool, cancelled: cancelled.clone() });
@@ -312,7 +315,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "snapoleon", "title": snap_core::APP_NAME, "version": snap_core::VERSION },
-        "instructions": t("mcp.transport.instructions"),
+        "instructions": tf("agent_tools.instructions", &[("details", &t("mcp.transport.instructions"))]),
     })
 }
 

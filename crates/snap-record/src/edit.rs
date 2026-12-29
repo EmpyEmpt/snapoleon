@@ -22,6 +22,8 @@ use crate::{
     sink::{self, SinkSpec},
 };
 
+pub use crate::mask::Mask;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoInfo {
     pub duration_ms: u64,
@@ -61,6 +63,19 @@ pub fn frame_at(p: &Path, ms: u64, max_w: u32) -> Result<RgbaImage> {
     {
         return Ok(img);
     }
+    // Rust workers have no Cocoa event loop to drain temporary AVAssetReaders. Release each
+    // reader and its decoded surfaces after the seek, even during a long scan of one movie.
+    #[cfg(target_os = "macos")]
+    {
+        objc2::rc::autoreleasepool(|_| frame_native(p, ms, max_w))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        frame_native(p, ms, max_w)
+    }
+}
+
+fn frame_native(p: &Path, ms: u64, max_w: u32) -> Result<RgbaImage> {
     let mut dec = decode::open(p, false)?;
     // Seeking to or past the end is refused by the decoder; the clip's last picture is what a late position means.
     let ms = ms.min(dec.info().duration_ms.saturating_sub(1));
@@ -95,6 +110,12 @@ pub fn trim(input: &Path, output: &Path, start_ms: u64, end_ms: u64) -> Result<(
 
 /// Re-encode `input` into `output` according to `o`; returns the output size in bytes.
 pub fn export(input: &Path, output: &Path, o: &ExportOptions) -> Result<u64> {
+    export_with_masks(input, output, o, &[])
+}
+
+/// Re-encode with solid covers in source time. Masked copies are always silent and use a
+/// fresh container, with no passthrough of source tracks, thumbnails or metadata.
+pub fn export_with_masks(input: &Path, output: &Path, o: &ExportOptions, masks: &[Mask]) -> Result<u64> {
     let info = probe(input)?;
     let (start, end) = match o.range {
         Some((s, e)) => (s.min(info.duration_ms), e.min(info.duration_ms)),
@@ -106,7 +127,7 @@ pub fn export(input: &Path, output: &Path, o: &ExportOptions) -> Result<u64> {
     if let Some(dir) = output.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    let plan = Plan { info, start, end, opts: o.clone() };
+    let plan = Plan { info, start, end, opts: o.clone(), masks };
     match o.format {
         VideoFormat::Mp4 => plan.export_mp4(input, output),
         VideoFormat::Gif | VideoFormat::Webp => plan.export_animation(input, output),
@@ -122,20 +143,21 @@ fn format_of(path: &Path) -> Result<VideoFormat> {
     }
 }
 
-struct Plan {
+struct Plan<'a> {
     info: VideoInfo,
     start: u64,
     end: u64,
     opts: ExportOptions,
+    masks: &'a [Mask],
 }
 
-impl Plan {
+impl Plan<'_> {
     fn duration_s(&self) -> f64 {
         (self.end - self.start) as f64 / 1000.0
     }
 
     fn has_audio(&self) -> bool {
-        self.info.has_audio && !self.opts.mute
+        self.info.has_audio && !self.opts.mute && self.masks.is_empty()
     }
 
     /// Output dimensions for a width limit (never upscales; even sizes).
@@ -171,7 +193,8 @@ impl Plan {
 
     fn encode_mp4(&self, input: &Path, output: &Path, width: u32, bitrate: Option<u32>) -> Result<()> {
         let (w, h) = self.dims(width);
-        if let Some(ff) = ffmpeg::ffmpeg_path()
+        if self.masks.is_empty()
+            && let Some(ff) = ffmpeg::ffmpeg_path()
             && let Some(enc) = ffmpeg::pick_encoder(&ff, EncoderPref::Auto)
         {
             let fps = self.opts.fps;
@@ -214,7 +237,7 @@ impl Plan {
         }
 
         let fps = self.opts.fps.unwrap_or_else(|| self.info.fps.round().max(1.0) as u32).min(120);
-        let mut dec = decode::open(input, self.has_audio())?;
+        let mut dec = if self.masks.is_empty() { decode::open(input, self.has_audio())? } else { self.silent_decoder(input, (w, h), fps)? };
         run_transcode(
             &mut *dec,
             output,
@@ -227,8 +250,18 @@ impl Plan {
                 bitrate: bitrate.unwrap_or(0),
                 audio: self.has_audio(),
                 dither: false,
+                masks: self.masks,
             },
         )
+    }
+
+    fn silent_decoder(&self, input: &Path, size: (u32, u32), fps: u32) -> Result<Box<dyn Decoder>> {
+        if let Some(ff) = ffmpeg::ffmpeg_path() {
+            // Cover the source before resampling: a filter kernel can spread private pixels outside a mask.
+            let size = if self.masks.is_empty() { size } else { (self.info.width, self.info.height) };
+            return Ok(Box::new(FfmpegDecoder::open(&ff, input, self.info.clone(), size, fps as f64)));
+        }
+        decode::open(input, false)
     }
 
     fn export_animation(&self, input: &Path, output: &Path) -> Result<u64> {
@@ -237,11 +270,7 @@ impl Plan {
         let mut fps = self.opts.fps.unwrap_or(15).clamp(1, 50);
         for attempt in 0..4 {
             let (w, h) = self.dims(width);
-            let ff = ffmpeg::ffmpeg_path();
-            let mut dec: Box<dyn Decoder> = match &ff {
-                Some(ff) => Box::new(FfmpegDecoder::open(ff, input, self.info.clone(), (w, h), fps as f64)),
-                None => decode::open(input, false)?,
-            };
+            let mut dec = self.silent_decoder(input, (w, h), fps)?;
             run_transcode(
                 &mut *dec,
                 output,
@@ -254,6 +283,7 @@ impl Plan {
                     bitrate: 0,
                     audio: false,
                     dither: format == VideoFormat::Gif,
+                    masks: self.masks,
                 },
             )?;
             let size = std::fs::metadata(output)?.len();
@@ -279,7 +309,7 @@ fn auto_bitrate(w: u32, h: u32, fps: f32) -> u32 {
     ((w as f64 * h as f64 * fps.max(1.0) as f64 * 0.12) as u32).clamp(1_500_000, 50_000_000)
 }
 
-struct Transcode {
+struct Transcode<'a> {
     format: VideoFormat,
     start: u64,
     end: u64,
@@ -288,6 +318,7 @@ struct Transcode {
     bitrate: u32,
     audio: bool,
     dither: bool,
+    masks: &'a [Mask],
 }
 
 /// Decode `[start, end)` and push it through the same sinks the recorder uses.
@@ -327,7 +358,7 @@ fn pump(dec: &mut dyn Decoder, sink: &mut dyn sink::Sink, t: &Transcode, audio: 
     let mut next_emit = start;
     while let Some(item) = dec.next()? {
         match item {
-            Decoded::Video(frame, pts) => {
+            Decoded::Video(mut frame, pts) => {
                 if pts < start {
                     continue;
                 }
@@ -338,6 +369,9 @@ fn pump(dec: &mut dyn Decoder, sink: &mut dyn sink::Sink, t: &Transcode, audio: 
                     continue; // frame-rate reduction
                 }
                 next_emit = (next_emit + period).max(pts - period / 2);
+                for mask in t.masks {
+                    crate::mask::black_out(&mut frame.data, frame.w, frame.h, mask.at((pts / ms) as u64));
+                }
                 let frame = if (frame.w, frame.h) == t.size {
                     frame
                 } else {
@@ -361,6 +395,9 @@ fn pump(dec: &mut dyn Decoder, sink: &mut dyn sink::Sink, t: &Transcode, audio: 
             }
             Decoded::Audio(..) => {}
         }
+    }
+    if next_emit == start {
+        return Err(Error::invalid(snap_core::t("record.error.no_frames")));
     }
     Ok(())
 }

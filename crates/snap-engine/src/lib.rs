@@ -20,7 +20,7 @@ use snap_core::{
     Capture, CaptureContext, CaptureId, CaptureKind, Point, Rect, Result, RgbaImage, Settings,
     pipeline::Step,
     policy::Policy,
-    secrets::SecretStore,
+    secrets::{MemoryStore, SecretStore},
     settings::{ImageFormat, LinkFormat, RedactKind},
 };
 
@@ -69,7 +69,7 @@ fn ocr_backend(name: Option<&str>) -> Result<snap_ocr::OcrBackend> {
 // Read the backend after recognition since a prediction can switch Sokol to CPU.
 // This reports the active backend, even if an unchanged frame needed no inference.
 fn profile_ocr_device(profile: &mut serde_json::Value, result: &OcrResult) {
-    if result.engine == "sokol"
+    if matches!(result.engine.as_str(), "sokol" | "sokol+local-packs")
         && let Some(device) = snap_ocr::sokol_device()
     {
         profile["active_device"] = device.into();
@@ -250,7 +250,17 @@ impl Engine {
     /// Uses the OS keyring and the default history database. Loads the managed policy.
     pub fn new(settings: Settings) -> Self {
         snap_platform::policy::load();
-        let secrets = snap_platform::secrets::store();
+        Self::with_default_history(settings, snap_platform::secrets::store())
+    }
+
+    /// MCP tools use local OCR and capture history. Opening the OS credential store here could
+    /// ask the user to unlock it before the server has even received its first request.
+    pub(crate) fn for_mcp(settings: Settings) -> Self {
+        snap_platform::policy::load();
+        Self::with_default_history(settings, Arc::new(MemoryStore::default()))
+    }
+
+    fn with_default_history(settings: Settings, secrets: Arc<dyn SecretStore>) -> Self {
         let history = (settings.history.enabled || snap_core::paths::history_db().exists())
             .then(|| History::open_default().map_err(|e| tracing::warn!("history unavailable: {e}")).ok().map(Arc::new))
             .flatten();

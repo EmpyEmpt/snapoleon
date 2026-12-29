@@ -113,6 +113,7 @@ fn ends_session(action: Action) -> bool {
             action,
             Action::RecordRegion
                 | Action::RecordGif
+                | Action::FindText
                 | Action::OcrRegion
                 | Action::DecodeCodesRegion
                 | Action::TranslateRegion

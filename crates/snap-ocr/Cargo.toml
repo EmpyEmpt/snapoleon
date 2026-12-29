@@ -18,6 +18,8 @@ image.workspace = true
 tracing.workspace = true
 serde.workspace = true
 anyhow.workspace = true
+icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
+unicode-segmentation = "1.13"
 qrcode = { version = "0.14", default-features = false }
 rxing = { version = "0.9", default-features = false, features = ["decoders", "multi_barcode_readers", "full_barcode_format_support", "encoding_rs"] }
 ocrs = { version = "0.13", optional = true }

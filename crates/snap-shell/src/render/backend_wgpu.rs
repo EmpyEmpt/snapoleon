@@ -328,3 +328,88 @@ impl Surface for Target {
         result
     }
 }
+
+/// Only offscreen previews use this renderer. It has no display handle, window or present operation.
+#[cfg(target_os = "macos")]
+pub(crate) struct PreviewRenderer {
+    gpu: Gpu,
+    renderer: egui_wgpu::Renderer,
+    capture: egui_wgpu::capture::CaptureState,
+}
+
+#[cfg(target_os = "macos")]
+impl PreviewRenderer {
+    pub fn new(width: u32, height: u32) -> Result<Self> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::METAL;
+        let gpu = Gpu::with_instance(wgpu::Instance::new(desc), None)?;
+        let edge = gpu.device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width.max(height) > edge || u64::from(width) * u64::from(height) > 32_000_000 {
+            return Err(Error::invalid(format!("preview size {width}x{height}")));
+        }
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        let capture = egui_wgpu::capture::CaptureState::new(&gpu.device, size, format);
+        Ok(Self { gpu, renderer, capture })
+    }
+
+    /// Keep only current textures while asynchronous view data arrives.
+    pub fn upload(&mut self, mut out: FullOutput) {
+        for (id, deltas) in out.textures_delta.set.drain() {
+            for delta in deltas {
+                self.renderer.update_texture(&self.gpu.device, &self.gpu.queue, id, &delta);
+            }
+        }
+        for id in out.textures_delta.free.drain() {
+            self.renderer.free_texture(&id);
+        }
+    }
+
+    pub fn finish(mut self, ctx: &egui::Context, mut out: FullOutput) -> Result<snap_core::RgbaImage> {
+        use std::{sync::mpsc, time::Duration};
+
+        let w = self.capture.texture.width();
+        let h = self.capture.texture.height();
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: out.pixels_per_point };
+        let primitives = ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+        // The entire renderer drops after readback. Do not free last-frame textures before drawing them.
+        out.textures_delta.free.clear();
+        self.upload(out);
+        let Gpu { device, queue, .. } = &self.gpu;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("snap-shell preview") });
+        let extra = self.renderer.update_buffers(device, queue, &mut encoder, &primitives, &screen);
+        let view = self.capture.texture.create_view(&Default::default());
+        let clear = ctx.global_style().visuals.panel_fill.to_normalized_gamma_f32();
+        {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("snap-shell offscreen"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: clear[0] as f64, g: clear[1] as f64, b: clear[2] as f64, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            self.renderer.render(&mut pass.forget_lifetime(), &primitives, &screen);
+        }
+        let buffer = self.capture.copy_textures(device, None, &mut encoder);
+        let submission = queue.submit(extra.into_iter().chain([encoder.finish()]));
+        let (tx, rx) = mpsc::channel();
+        self.capture.read_screen_rgba(
+            buffer,
+            vec![egui::ScreenshotCallback::new(move |image| {
+                let _ = tx.send(image);
+            })],
+        );
+        device
+            .poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(Duration::from_secs(10)) })
+            .map_err(|e| anyhow!("preview readback: {e}"))?;
+        let image = rx.try_recv().map_err(|e| anyhow!("preview readback: {e}"))?;
+        snap_core::RgbaImage::from_raw(w, h, image.as_raw().to_vec()).ok_or_else(|| Error::invalid("preview size"))
+    }
+}

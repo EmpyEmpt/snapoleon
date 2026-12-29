@@ -105,10 +105,17 @@ pub(crate) fn recognize(img: &RgbaImage) -> Result<OcrResult> {
             .collect();
         if !words.is_empty() {
             let r = line.bounding_rect();
-            lines.push(OcrLine { text: line.to_string().trim().to_string(), rect: rect(r.left(), r.top(), r.right(), r.bottom()), words });
+            lines.push(OcrLine {
+                text: line.to_string().trim().to_string(),
+                rect: rect(r.left(), r.top(), r.right(), r.bottom()),
+                words,
+                language: None,
+                script: None,
+                language_confidence: None,
+            });
         }
     }
-    Ok(OcrResult { lines, language: None, engine: "ocrs".into() })
+    Ok(OcrResult { lines, language: None, engine: "ocrs".into(), provisional: false })
 }
 
 fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RectF {

@@ -9,10 +9,12 @@ needs_app = "This command is handled by the Snapoleon app, which is not running.
 bad_region = "Use four whole numbers: x,y,w,h. Width and height must be above zero."
 
 [cli.record]
+masks_required = "Live masking is enabled. Targeted CLI recording cannot apply masks. Run snapoleon record without a target to use the app, or add --allow-unmasked to record without masks this time."
 started = "Recording. Press Enter or Ctrl+C to stop."
 started_timed = "Recording."
 
 [cli.ocr]
+provisional = "Sokol returned a low-confidence reading. Vision was not ready. Use --engine native for a second reading."
 no_table = "No table was found in the image."
 
 [cli.qr]
@@ -71,6 +73,7 @@ cursor = "Include the mouse cursor"
 json = "Print the outcome as JSON"
 
 [cli.arg.record]
+allow_unmasked = "Allow this recording without privacy masks. Saved audio and input overlay settings apply"
 region = "Record a rectangle of the desktop, in physical pixels"
 window = "Record the window whose title contains this text"
 monitor = "Record one monitor (0 is the primary)"
@@ -83,7 +86,7 @@ code = "Estimate indentation and strip a detected line-number gutter. JSON keeps
 region = "Read a rectangle in image pixels. Boxes keep the original image origin"
 literal = "Skip script and spacing correction in Sokol or language correction in Vision"
 input = 'Image file, or "-" to read the image from stdin'
-engine = "Override OCR settings for this image. native uses system OCR, sokol reads English and Russian regardless of saved languages, auto respects language preferences"
+engine = "Override OCR for this image. native uses system OCR, sokol runs the local multilingual reader, auto respects language preferences"
 line = "Read a single tightly cropped line. Selects Sokol unless --engine auto is set"
 profile = "Include loading, OCR and total times in milliseconds (implies --json)"
 markdown = "Print a table as Markdown"

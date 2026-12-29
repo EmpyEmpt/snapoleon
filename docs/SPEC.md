@@ -241,8 +241,9 @@ size `max(size*scale, 11.0)`, step badge radius `max(r*scale, 9.0)`, and the bas
 
 ```rust
 pub struct OcrWord { pub text: String, pub rect: RectF, pub confidence: f32 }
-pub struct OcrLine { pub text: String, pub rect: RectF, pub words: Vec<OcrWord> }
-pub struct OcrResult { pub lines: Vec<OcrLine>, pub language: Option<String>, pub engine: String }
+pub struct OcrLine { pub text: String, pub rect: RectF, pub words: Vec<OcrWord>,
+    pub language: Option<String>, pub script: Option<String>, pub language_confidence: Option<f32> }
+pub struct OcrResult { pub lines: Vec<OcrLine>, pub language: Option<String>, pub engine: String, pub provisional: bool }
 impl OcrResult { pub fn text(&self) -> String; pub fn to_code(&self) -> String; pub fn to_markdown_table(&self) -> Option<String>;
                  pub fn to_tsv(&self) -> Option<String>; pub fn is_empty(&self) -> bool; }
 pub enum OcrBackend { Default, Native, Sokol, Auto }
@@ -261,6 +262,7 @@ impl OcrSession {
     pub fn has_history(&self) -> bool;
 }
 pub const fn sokol_compiled() -> bool;
+pub fn sokol_languages() -> &'static [&'static str];
 pub fn sokol_device() -> Option<&'static str>;
 pub struct EngineStatus { pub engine: OcrEngine, pub available: bool, pub note: String }
 pub fn engines() -> Vec<EngineStatus>;
@@ -286,11 +288,12 @@ preferences. Explicit Sokol requests on such builds return an unsupported error.
 
 - Regular `OcrEngine::Auto` tries native recognition (Windows.Media.Ocr or Apple Vision), then
   Tesseract, then optional `ocrs` with models downloaded on first use. Linux has no native OCR.
-- `SokolMode::Only` and `OcrBackend::Sokol` require the bilingual model. A single-line hint
+- `SokolMode::Only` and `OcrBackend::Sokol` require the configured local model. A single-line hint
   selects Sokol when the request omits an engine. Validate options before acquiring pixels.
-- `SokolMode::Auto` and `OcrBackend::Auto` on macOS try Sokol only for English and Russian language
-  preferences. All lines must pass the confidence checks in [the adapter](../crates/snap-ocr/src/platform/macos/sokol.rs).
-  Vision handles the entire frame on uncertainty, empty output or a Sokol error. The returned
+- `SokolMode::Auto` and `OcrBackend::Auto` on macOS try Sokol when it supports all preferred
+  languages. Vision handles unsupported preferences, empty reads, errors and uncertain frames
+  when ready. During Vision startup a nonempty uncertain result has `provisional = true`. Do
+  not cache it or use it to settle a watch. See the [adapter](../crates/snap-ocr/src/platform/macos/sokol.rs).
   `OcrResult.engine` names the recognizer that supplied the text.
 - Automatic redaction calls `recognize_private` with the saved regular engine and languages. Apply
   privacy masks before OCR for the requested output. Sokol word boxes are estimates.
@@ -427,6 +430,7 @@ pub struct RecordOptions { pub target: RecordTarget, pub format: VideoFormat, pu
     pub encoder: EncoderPref, pub max_gif_width: u32, pub output: PathBuf, pub ffmpeg: Option<PathBuf>, pub exclude_windows: Vec<u64>,
     pub hide_desktop_icons: bool /* macOS: Finder's icon window left out of the filter */ }
 pub struct Recorder; pub fn start(o: RecordOptions) -> Result<Recorder>;
+pub fn start_masked(o: RecordOptions, cover: impl FnMut(&mut RgbaImage, u64 /* source ms */) -> Result<()> + Send + 'static) -> Result<Recorder>;
 impl Recorder { pub fn pause(&self); pub fn resume(&self); pub fn is_paused(&self) -> bool; pub fn elapsed_ms(&self) -> u64;
                 pub fn audio_level(&self) -> f32; pub fn stop(self) -> Result<Recording>; pub fn cancel(self); }
 pub struct Recording { pub path: PathBuf, pub duration_ms: u64, pub width: u32, pub height: u32, pub bytes: u64, pub format: VideoFormat }
@@ -436,6 +440,14 @@ pub mod edit {
     pub fn probe(p: &Path) -> Result<VideoInfo>;  pub fn frame_at(p: &Path, ms: u64, max_w: u32) -> Result<RgbaImage>;
     pub fn trim(input: &Path, output: &Path, start_ms: u64, end_ms: u64) -> Result<()>;
     pub fn export(input: &Path, output: &Path, o: &ExportOptions { format: VideoFormat, max_bytes: Option<u64>, width: Option<u32>, fps: Option<u32>, range: Option<(u64, u64)>, mute: bool }) -> Result<u64>;
+    pub struct Mask;
+    impl Mask {
+        pub fn new(ms: u64, rect: RectF) -> Option<Self>;
+        pub fn set(&mut self, ms: u64, rect: RectF) -> bool;
+        pub fn at(&self, ms: u64) -> RectF;
+        pub fn cover(&self, image: &mut RgbaImage, ms: u64);
+    }
+    pub fn export_with_masks(input: &Path, output: &Path, o: &ExportOptions, masks: &[Mask]) -> Result<u64>;
 }
 pub mod slideshow { pub fn render(slides: &[(RgbaImage, u64 /* ms */)], output: &Path, fps: u32) -> Result<()>; }  // step-capture video export
 ```
@@ -451,6 +463,16 @@ encoder (`gif` + `color_quant` NeuQuant, per-frame diff rectangles, transparent
 unchanged pixels). Animated WebP: `webp-animation` or equivalent. Overlays
 (click ripples, keystroke HUD, cursor highlight) are composited onto frames with
 tiny-skia from a global input listener (`rdev` or platform hooks).
+
+`start_masked` processes each newly selected frame on the pacing thread before encoding and
+only repeats a processed frame when the source has not changed. The detector sees straight
+RGBA and pause-adjusted milliseconds. Its failure stops the recording and discards the partial
+file. Masking disables audio, keystrokes and click highlights. Detector misses remain possible.
+
+`Mask` positions use normalized coordinates and source milliseconds. The rectangle interpolates
+linearly between positions and holds the outermost positions up to each end. With at least one
+mask, `export_with_masks` burns opaque covers into decoded pixels before downscaling, drops audio
+and re-encodes the video into a fresh container. The GUI always chooses a separate output file.
 
 ## snap-ai
 
@@ -575,7 +597,7 @@ Windows/views: **Overlay** (per monitor `cover` window over a frozen snapshot:
 crosshair + loupe w/ pixel grid and HEX/RGB readout, window & element snapping
 with scroll-to-parent, drag/resize handles, size label, aspect lock (Shift),
 arrow-key nudge, Space to move, F for the whole monitor, instant toolbar: Copy, Save, Edit, Pin, Upload,
-OCR, QR, Record, Scroll-capture, Redact, Cancel; color picker mode; measure mode
+[Find](APP.md#find-copy-and-translate), OCR, QR, Record, Scroll-capture, Redact, Cancel; color picker mode; measure mode
 (px distance, element-to-element gaps)), **Editor** (tools: select, crop, arrow,
 line, rect, ellipse, pen, highlighter, text, callout, step badge, redact
 (pixelate/solid/blur) + auto-redact PII, spotlight, magnifier, stamp, measure,

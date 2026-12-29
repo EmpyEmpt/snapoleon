@@ -1,6 +1,7 @@
-//! Adapter for the embedded English/Russian recognizer. The model is process-wide.
+//! Adapter for the local multilingual recognizer. The model is process-wide.
 //! Pixel history and recognized text belong to one stream and never enter a global cache.
 
+use std::path::PathBuf;
 use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
@@ -12,8 +13,8 @@ use sokol_ocr::{Compute, Engine, Frame, Incremental, Line, Options, Rect};
 
 use crate::{OcrBackend, OcrLine, OcrOptions, OcrResult, OcrSession, OcrUpdateStats, OcrWord, Preparation};
 
-// Auto switches the whole frame to Vision when any line is uncertain. This avoids
-// merging incompatible reading orders or reporting Vision words as Sokol output.
+// Use one recognizer per frame. Accurate Vision can take tens of seconds
+// to prepare. Never block a usable Sokol read on that initialization.
 const AUTO_MIN_CONFIDENCE: f32 = 0.90;
 const AUTO_MIN_WEAKEST: f32 = 0.55;
 
@@ -30,7 +31,7 @@ impl State {
 
     pub(crate) fn has_history(&self) -> bool {
         let last = self.incremental.stats();
-        last.unchanged || last.regions > 0 || last.ignored_pixels > 0
+        last.unchanged || last.changed_pixels > 0
     }
 }
 
@@ -43,6 +44,44 @@ fn failure(details: &str) -> Error {
 }
 
 // Avoid retrying a failed model initialization on every captured frame.
+// Read external options once. Client-supplied MCP arguments must never
+// select arbitrary filesystem locations for Core ML packages.
+fn packs() -> Option<&'static std::path::Path> {
+    static PACKS: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PACKS
+        .get_or_init(|| {
+            // An explicit empty setting disables the bundled readers. Look only
+            // inside this app's Resources folder, never in the working directory.
+            if let Some(path) = std::env::var_os("SNAPOLEON_SOKOL_PACKS") {
+                if path.is_empty() {
+                    return None;
+                }
+                let path = PathBuf::from(path);
+                // Preserve an invalid override so explicit recognition reports
+                // an error instead of silently choosing a different reader.
+                return Some(path.canonicalize().unwrap_or(path));
+            }
+            let exe = std::env::current_exe().ok()?;
+            let exe = exe.canonicalize().unwrap_or(exe);
+            let contents = exe.parent()?.parent()?;
+            if contents.file_name()? != "Contents" {
+                return None;
+            }
+            let dir = contents.join("Resources/SokolPacks");
+            dir.join("sources.json").is_file().then_some(dir)
+        })
+        .as_deref()
+}
+
+fn angles() -> bool {
+    static ANGLES: OnceLock<bool> = OnceLock::new();
+    *ANGLES.get_or_init(|| match std::env::var("SNAPOLEON_SOKOL_ANGLES").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => packs().is_some(),
+    })
+}
+
 static MODEL: OnceLock<Result<Engine, String>> = OnceLock::new();
 static PERSISTENT: AtomicBool = AtomicBool::new(false);
 // OnceLock::get alone cannot distinguish a cold model from one being loaded.
@@ -52,7 +91,11 @@ fn engine() -> Result<&'static Engine> {
     let engine = MODEL
         .get_or_init(|| {
             *START.lock().unwrap_or_else(|e| e.into_inner()) = Preparation::Preparing;
-            Engine::embedded(Compute::Auto)
+            let model = Engine::embedded(Compute::Auto)?;
+            match packs() {
+                Some(directory) => model.with_language_packs(directory),
+                None => Ok(model),
+            }
         })
         .as_ref()
         .map_err(|e| failure(e))?;
@@ -66,6 +109,47 @@ fn engine() -> Result<&'static Engine> {
 
 pub(crate) fn initialized() -> bool {
     MODEL.get().is_some()
+}
+
+// Keep Core ML's disk cache warm for the selected local reader. A process
+// using only the embedded alphabet should not retain all the script models.
+struct PackWarmup {
+    selected: bool,
+    scheduled: bool,
+}
+
+static PACK_WARMUP: Mutex<PackWarmup> = Mutex::new(PackWarmup { selected: false, scheduled: false });
+
+fn continue_warmup() -> bool {
+    let mut work = PACK_WARMUP.lock().unwrap_or_else(|e| e.into_inner());
+    if !work.selected {
+        // A later selection can reschedule the unfinished work.
+        work.scheduled = false;
+    }
+    work.selected
+}
+
+pub(crate) fn prepare_packs(selected: bool) {
+    let mut work = PACK_WARMUP.lock().unwrap_or_else(|e| e.into_inner());
+    work.selected = selected;
+    if !selected || work.scheduled {
+        return;
+    }
+    // Keep filesystem access and slow device specialization off the UI
+    // thread. Missing optional assets leave normal lazy recognition intact.
+    match std::thread::Builder::new().name("snap-sokol-packs".into()).spawn(|| {
+        if !continue_warmup() || !packs().is_some_and(|dir| dir.join("sources.json").is_file()) {
+            return;
+        }
+        if let Ok(model) = engine()
+            && let Err(e) = model.prepare_language_packs(continue_warmup)
+        {
+            tracing::debug!("Sokol language pack warm-up: {e}");
+        }
+    }) {
+        Ok(_) => work.scheduled = true,
+        Err(e) => tracing::debug!("Sokol language pack worker: {e}"),
+    }
 }
 
 /// Long-lived callers can issue a Sokol request even on a native profile.
@@ -109,6 +193,17 @@ pub(crate) fn device() -> Option<&'static str> {
     Some(MODEL.get()?.as_ref().ok()?.backend())
 }
 
+pub(crate) fn languages() -> &'static [&'static str] {
+    static LANGUAGES: OnceLock<&'static [&'static str]> = OnceLock::new();
+    LANGUAGES.get_or_init(|| match packs() {
+        None => sokol_ocr::EMBEDDED_LANGUAGES,
+        Some(dir) if dir.join("sources.json").is_file() => &sokol_ocr::language::LANGUAGES,
+        // A missing directory or a hand-built, unregistered set of assets
+        // cannot establish coverage for automatic selection or doctor.
+        Some(_) => &[],
+    })
+}
+
 pub(crate) fn supported(langs: &[String]) -> bool {
     let profile;
     let langs = if langs.is_empty() {
@@ -119,7 +214,7 @@ pub(crate) fn supported(langs: &[String]) -> bool {
     };
     langs.iter().all(|tag| {
         let primary = tag.split(['-', '_']).next().unwrap_or_default();
-        primary.eq_ignore_ascii_case("en") || primary.eq_ignore_ascii_case("ru")
+        languages().iter().any(|code| primary.eq_ignore_ascii_case(code))
     })
 }
 
@@ -132,7 +227,7 @@ pub(crate) fn recognize(
     session: Option<&mut OcrSession>,
 ) -> Result<Option<OcrResult>> {
     let auto = options.engine == OcrBackend::Auto;
-    // Explicit Sokol uses its fixed bilingual alphabet. Preserve the system's
+    // Explicit Sokol uses its own alphabet and any explicitly enabled local packs. Preserve the system's
     // language preferences for Auto, Vision and a switch back to the saved engine.
     if auto && !supported(&settings.languages) {
         return Ok(None);
@@ -143,7 +238,17 @@ pub(crate) fn recognize(
     let config = Options { literal: options.literal, line: options.line };
     let failed = |e: String| failure(&e);
     if let Some(session) = session {
-        let state = session.state.get_or_insert_with(|| State { settings: settings.clone(), options, incremental: Incremental::new() });
+        let state = session.state.get_or_insert_with(|| {
+            // A routed frame must classify the script again after each edit.
+            // An unsupported script can also look like an ASCII numeral.
+            let counters =
+                session.live && !options.line && !options.literal && packs().is_none() && (auto || supported(&settings.languages));
+            State {
+                settings: settings.clone(),
+                options,
+                incremental: if counters { Incremental::with_counters() } else { Incremental::new() },
+            }
+        });
         // A caller-supplied line is already a single recognition unit. Keep its
         // surrounding word context if any of the pixels changed.
         let read = |source, roi| model.region(source, roi, config);
@@ -155,7 +260,7 @@ pub(crate) fn recognize(
             state.incremental.update(frame, read)
         }
         .map_err(failed)?;
-        let result = convert(update.lines, frame.bounds(), auto);
+        let result = convert(update.lines, frame.bounds(), auto, settings);
         if result.is_some() {
             let stats = update.stats;
             session.stats = Some(OcrUpdateStats {
@@ -170,21 +275,38 @@ pub(crate) fn recognize(
         }
         Ok(result)
     } else {
-        let lines = model.recognize(frame, config).map_err(failed)?;
-        Ok(convert(&lines, frame.bounds(), auto))
+        // Whole-image orientation needs context outside an incremental patch.
+        let (lines, _) = model.profile_with_angles(frame, config, angles() && !config.literal).map_err(failed)?;
+        Ok(convert(&lines, frame.bounds(), auto, settings))
     }
 }
 
-fn convert(lines: &[Line], bounds: Rect, auto: bool) -> Option<OcrResult> {
-    if auto && (lines.is_empty() || !lines.iter().all(confident)) {
+fn convert(lines: &[Line], bounds: Rect, auto: bool, settings: &OcrSettings) -> Option<OcrResult> {
+    let provisional = auto && !lines.iter().all(confident);
+    if auto && (lines.is_empty() || (provisional && crate::warmup().state == Preparation::Ready)) {
         return None;
+    }
+    // A one-shot CLI invocation exits after writing the result. Only warm
+    // Vision when another call can actually use it. Privacy OCR bypasses
+    // Sokol entirely and keeps its original accuracy requirements.
+    if provisional
+        && PERSISTENT.load(Ordering::Acquire)
+        && let Err(e) = crate::queue_vision(Some(&settings.languages), true)
+    {
+        tracing::debug!("Deferred Vision preparation: {e}");
     }
     let pixels = |rect: Rect| {
         let r = rect.intersection(bounds)?;
         Some(RectF::new(r.x as f32, r.y as f32, r.width as f32, r.height as f32))
     };
-    let mut result = OcrResult { lines: Vec::with_capacity(lines.len()), language: Some("en,ru".into()), engine: "sokol".into() };
-    for line in lines {
+    let detection = sokol_ocr::language::detect_layout(lines);
+    let mut result = OcrResult {
+        lines: Vec::with_capacity(lines.len()),
+        language: Some(detection.page.language.to_owned()),
+        engine: if packs().is_some() { "sokol+local-packs" } else { "sokol" }.into(),
+        provisional,
+    };
+    for (line, tag) in lines.iter().zip(detection.lines) {
         let Some(rect) = pixels(line.rect) else { continue };
         let mut words: Vec<_> = line
             .words
@@ -194,7 +316,14 @@ fn convert(lines: &[Line], bounds: Rect, auto: bool) -> Option<OcrResult> {
         if words.is_empty() {
             words.push(OcrWord { text: line.text.clone(), rect, confidence: line.confidence });
         }
-        result.lines.push(OcrLine { text: line.text.clone(), rect, words });
+        result.lines.push(OcrLine {
+            text: line.text.clone(),
+            rect,
+            words,
+            language: Some(tag.language.to_owned()),
+            script: Some(tag.script.to_owned()),
+            language_confidence: Some(tag.confidence),
+        });
     }
     Some(result)
 }

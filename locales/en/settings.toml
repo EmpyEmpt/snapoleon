@@ -800,6 +800,10 @@ desc = "Seconds before recording starts."
 [settings.recording.system_audio]
 label = "Record system sound"
 
+[settings.recording.live_masks]
+label = "Mask private text while recording"
+desc = "In the app, check frames locally using the categories in Privacy. Saves a silent video without click or key overlays. May slow recording or miss text. Review before sharing."
+
 [settings.recording.microphone]
 label = "Record the microphone"
 
@@ -860,16 +864,16 @@ ocrs = "Built-in"
 [settings.text_ai.ocr_engine]
 label = "Recognition engine"
 desc = "Automatic uses the system engine and falls back to the others."
-with_sokol = "Automatic tries Apple Vision first. Choose Sokol OCR for English and Russian."
-sokol_auto = "Sokol OCR reads English and Russian. Vision handles other languages and uncertain results. Redaction uses “{engine}”."
-sokol_vision = "Vision reads the whole image. To use Sokol OCR first, select only English, Russian or both. Redaction uses “{engine}”."
+with_sokol = "Automatic tries Apple Vision first. Choose Sokol OCR to read text with the local multilingual model."
+sokol_auto = "Sokol OCR reads supported languages. When ready, Vision checks uncertain results. Redaction uses “{engine}”."
+sokol_vision = "Vision reads this language selection. Choose only languages supported by Sokol OCR to use it first. Redaction uses “{engine}”."
 sokol_only = "Sokol OCR runs on this Mac without switching to Vision. Redaction uses “{engine}”."
 
 [settings.text_ai.ocr_languages]
 label = "Languages"
 desc = "Pick the languages you read. They help the engine choose the right alphabet."
 system = "No language selected: the languages of your user profile are used."
-sokol = "English and Russian"
+sokol = "Automatic detection ({count})"
 
 [settings.text_ai.tesseract_path]
 label = "Tesseract program"

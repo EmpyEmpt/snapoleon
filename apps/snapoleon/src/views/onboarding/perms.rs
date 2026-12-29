@@ -40,7 +40,8 @@ impl Live {
         if self.read_at.elapsed() >= POLL {
             *self = Self::read();
         }
-        if self.get(Perm::ScreenRecording) == Status::Granted {
+        // Priming captures real desktop pixels and can display a system prompt even with access granted.
+        if self.get(Perm::ScreenRecording) == Status::Granted && !crate::dev::offscreen() {
             prime_capture();
         }
         ctx.request_repaint_after(POLL);

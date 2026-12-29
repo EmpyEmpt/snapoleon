@@ -10,6 +10,7 @@ struct IncrementalProfile {
     partial_frames: usize,
     unchanged_frames: usize,
     noise_only_frames: usize,
+    counter_frames: usize,
     source_pixels: u64,
     changed_pixels: u64,
     ignored_pixels: u64,
@@ -22,8 +23,11 @@ impl IncrementalProfile {
     fn record(&mut self, image: &RgbaImage, stats: OcrUpdateStats) {
         if stats.unchanged {
             self.unchanged_frames += 1;
-        } else if stats.regions == 0 {
+        } else if stats.changed_pixels == stats.ignored_pixels {
             self.noise_only_frames += 1;
+        } else if stats.regions == 0 {
+            // Exact digit templates recognized a real change without a model call.
+            self.counter_frames += 1;
         } else if stats.full {
             self.full_frames += 1;
         } else {
@@ -59,6 +63,9 @@ impl Tools {
                     totals.record(image, stats);
                     json!(totals)
                 });
+                if result.provisional {
+                    *session = OcrSession::default();
+                }
                 Ok((result, profile))
             })
         {
@@ -70,6 +77,7 @@ impl Tools {
     pub(super) fn prepare(&self, mut cap: Capture, region: Option<Rect>, policy: &mut privacy::Privacy) -> Result<Frame> {
         // The first privacy scan can wait for OCR model compilation.
         let layout = render::Layout::snapshot(Some(cap.screen_rect));
+        let source_size = cap.image.dimensions();
         let report = policy.apply(&self.engine, &mut cap.image)?;
         if policy.enabled() {
             cap.context = Default::default();
@@ -90,7 +98,10 @@ impl Tools {
         if let Some(r) = region {
             details["window_region"] = json!(r);
         }
-        Ok(Frame::new(cap.id.0, Arc::new(cap.image), Some(cap.screen_rect), cap.window, cap.scale_factor, layout, details))
+        let mut frame = Frame::new(cap.id.0, Arc::new(cap.image), Some(cap.screen_rect), cap.window, cap.scale_factor, layout, details);
+        frame.source_size = source_size;
+        frame.privacy = policy.scope();
+        Ok(frame)
     }
 
     fn prepare_stream(&self, sample: live::Sample, region: Option<Rect>, policy: &mut privacy::Privacy) -> Result<Frame> {
@@ -259,6 +270,7 @@ impl Tools {
         let mut grab_ms = 0.;
         let mut process_ms = 0.;
         let mut ocr_ms = 0.;
+        let mut inspect_ms = 0.;
         let mut last_ocr = None;
         // Only prepared (masked and cropped) pixels from this watch can enter its session.
         let mut session = OcrSession::default();
@@ -309,6 +321,9 @@ impl Tools {
                 };
                 if let Some(prior) = &before {
                     compatible(prior, &frame)?;
+                    if opts.new_error() && !frame.same_privacy(prior) {
+                        return Err(Error::invalid(t("watch.private_baseline")));
+                    }
                 }
                 unmasked_stream.set(frame.details.get("stream").is_some() && frame.details.get("privacy").is_none());
                 let frame = Arc::new(frame);
@@ -336,16 +351,30 @@ impl Tools {
                 if let Some(stats) = session.stats() {
                     incremental.get_or_insert_with(IncrementalProfile::default).record(pixels, stats);
                 }
-                let text = result.text();
-                last_ocr = Some(Arc::new(result));
-                Ok(text)
+                let result = Arc::new(result);
+                if result.provisional {
+                    session = OcrSession::default();
+                    last_ocr = None;
+                } else {
+                    last_ocr = Some(Arc::clone(&result));
+                }
+                Ok(result)
             },
-            || {
+            |frame| {
+                let tick = Instant::now();
+                if opts.control() {
+                    let inspection = scene::inspect(frame, opts.role.as_deref())?;
+                    let rows = scene::elements(frame, frame.window_region(), Some(&inspection), None, opts.text.as_deref());
+                    let matches = rows.into_iter().filter(|row| opts.enabled.is_none_or(|v| row.enabled == Some(v)));
+                    inspect_ms += ms(tick);
+                    return Ok(watch::Evidence::controls(matches.map(|item| json!(item)), inspection.truncated));
+                }
                 let inspection = snap_capture::inspect_window(
                     &window,
                     &snap_capture::InspectOptions { role: Some("dialog".into()), limit: 1, ..Default::default() },
                 )?;
-                Ok(inspection.dialog.then(|| json!({"window":window.id})))
+                inspect_ms += ms(tick);
+                Ok(watch::Evidence::dialog(window.id, inspection.dialog))
             },
         )?;
         if cancelled.load(Ordering::Acquire) {
@@ -368,7 +397,7 @@ impl Tools {
         // A frame arriving after the deadline has no OCR result, even if an earlier sample did.
         let last_ocr = last_ocr.filter(|_| frame.details["watch"].get("text_present").is_some());
         if let Some(ocr) = &last_ocr {
-            frame.details["watch"]["engine"] = json!(ocr.engine);
+            ocr::metadata(&mut frame.details["watch"], ocr);
             crate::profile_ocr_device(&mut timings, ocr);
         }
         if !history.is_empty() {
@@ -384,6 +413,9 @@ impl Tools {
         timings["grab_ms"] = json!(grab_ms);
         timings["ocr_ms"] = json!(ocr_ms);
         timings["watch_ocr_ms"] = json!(ocr_ms);
+        if inspect_ms > 0. {
+            timings["inspect_ms"] = json!(inspect_ms);
+        }
         if let Some(profile) = incremental {
             timings["incremental"] = json!(profile);
         }
@@ -400,7 +432,7 @@ impl Tools {
 
 // A different window or a different local origin would make a misleading change signal.
 // Explicit diff_captures can still compare arbitrary pairs.
-fn compatible(before: &Frame, after: &Frame) -> Result<()> {
+pub(super) fn compatible(before: &Frame, after: &Frame) -> Result<()> {
     if !matches!((&before.window, &after.window), (Some(a),Some(b)) if a.id==b.id && a.pid==b.pid)
         || before.details["window_region"] != after.details["window_region"]
     {

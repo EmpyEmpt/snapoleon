@@ -12,7 +12,7 @@ use snap_core::{CaptureContext, CaptureId, Result, settings::VideoFormat, t, tf}
 use snap_engine::{Engine, Notice, NoticeKind};
 use snap_record::{
     Recording,
-    edit::{self, ExportOptions, VideoInfo},
+    edit::{self, ExportOptions, Mask, VideoInfo},
 };
 use snap_ui::{
     ToastKind, icon, palette, radius, text,
@@ -56,6 +56,7 @@ impl SizeTarget {
     }
 }
 
+#[derive(Clone)]
 pub struct ExportForm {
     format: VideoFormat,
     target: SizeTarget,
@@ -110,8 +111,15 @@ pub enum UploadState {
 }
 
 /// Run the export on the calling (worker) thread, then register the file in the history.
-pub fn run_export(engine: &Engine, input: &Path, output: &Path, options: &ExportOptions, source: &VideoInfo) -> Result<ExportDone> {
-    edit::export(input, output, options)?;
+pub fn run_export(
+    engine: &Engine,
+    input: &Path,
+    output: &Path,
+    options: &ExportOptions,
+    source: &VideoInfo,
+    masks: &[Mask],
+) -> Result<ExportDone> {
+    edit::export_with_masks(input, output, options, masks)?;
     // Not every platform can read back what it wrote (animated WebP, for one); the plan is then the answer.
     let info = edit::probe(output).unwrap_or_else(|_| {
         let width = options.width.map_or(source.width, |w| w.min(source.width));
@@ -170,14 +178,16 @@ pub fn output_path(source: &Path, format: VideoFormat) -> PathBuf {
 impl Editor {
     pub(super) fn export_panel(&mut self, ui: &mut Ui, cx: &mut ViewCx) {
         ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-        ui.label(text::title(t("video.export.title")));
         ui.label(text::caption(self.summary()));
         ui.add_space(8.0);
         self.form_fields(ui);
         ui.add_space(4.0);
-        let running = matches!(self.export, ExportState::Running { .. });
-        ui.add_enabled_ui(!running, |ui| {
-            let label = t("video.export.run");
+        let masked = !self.masks.items.is_empty();
+        if masked {
+            ui.label(text::dim(t("video.mask.export")));
+        }
+        ui.add_enabled_ui(self.can_edit_masks(), |ui| {
+            let label = t(if masked { "video.mask.run" } else { "video.export.run" });
             let run = Button::new(&label).kind(ButtonKind::Primary).icon(icon::EXPORT).min_width(ui.available_width());
             if ui.add(run).clicked() {
                 self.start_export(cx);
@@ -206,7 +216,8 @@ impl Editor {
 
     fn summary(&self) -> String {
         let info: &VideoInfo = &self.info;
-        let audio = if info.has_audio { t("video.export.with_audio") } else { t("video.export.no_audio") };
+        let sound = info.has_audio && self.form.format == VideoFormat::Mp4 && !self.form.mute && self.masks.items.is_empty();
+        let audio = t(if sound { "video.export.with_audio" } else { "video.export.no_audio" });
         format!("{}×{} · {} · {}", info.width, info.height, tf("video.export.fps_unit", &[("n", &format!("{:.0}", info.fps))]), audio)
     }
 
@@ -255,7 +266,7 @@ impl Editor {
             let options: Vec<(u32, &str)> = labels.iter().map(|(v, l)| (*v, l.as_str())).collect();
             dropdown(ui, "video-fps", &mut form.fps, &options);
         });
-        if self.info.has_audio && form.format == VideoFormat::Mp4 {
+        if self.info.has_audio && form.format == VideoFormat::Mp4 && self.masks.items.is_empty() {
             ui.horizontal(|ui| {
                 let mute = t("video.export.mute");
                 ui.label(mute.as_ref());
@@ -267,16 +278,20 @@ impl Editor {
     }
 
     fn start_export(&mut self, cx: &mut ViewCx) {
-        let (start, end) = self.trim;
-        let kept = (end - start) as f64 / self.info.duration_ms.max(1) as f64;
-        let source_bytes = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
-        let options = self.form.options(self.trim, self.info.duration_ms, (source_bytes as f64 * kept) as u64);
-        let output = output_path(&self.path, options.format);
+        let trim = self.trim;
+        let masks = self.masks.items.clone();
+        let form = self.form.clone();
         let (engine, input) = (cx.engine.clone(), self.path.clone());
         self.export = ExportState::Running { since: Instant::now() };
         self.upload = UploadState::Idle;
         let source = self.info.clone();
-        cx.spawn(move || Msg::Exported(run_export(&engine, &input, &output, &options, &source)));
+        cx.spawn(move || {
+            let kept = (trim.1 - trim.0) as f64 / source.duration_ms.max(1) as f64;
+            let bytes = std::fs::metadata(&input).map(|m| m.len()).unwrap_or(0);
+            let options = form.options(trim, source.duration_ms, (bytes as f64 * kept) as u64);
+            let output = output_path(&input, options.format);
+            Msg::Exported(run_export(&engine, &input, &output, &options, &source, &masks))
+        });
     }
 
     /// File name, size and the actions that follow an export.

@@ -57,6 +57,18 @@ pub const fn sokol_compiled() -> bool {
     cfg!(all(target_os = "macos", feature = "sokol"))
 }
 
+/// Script coverage selected for this process. No model is downloaded or opened.
+pub fn sokol_languages() -> &'static [&'static str] {
+    #[cfg(all(target_os = "macos", feature = "sokol"))]
+    {
+        crate::platform::sokol::languages()
+    }
+    #[cfg(not(all(target_os = "macos", feature = "sokol")))]
+    {
+        &[]
+    }
+}
+
 /// Whether Auto can route this entire language profile to Sokol. Empty
 /// preferences use the system language list, as they do during recognition.
 /// Does not load the neural network.

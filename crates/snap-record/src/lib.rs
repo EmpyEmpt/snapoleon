@@ -26,6 +26,7 @@ mod frame;
 mod gifdec;
 mod gifenc;
 mod input;
+mod mask;
 mod overlay;
 mod platform;
 mod recorder;
@@ -111,6 +112,17 @@ pub struct RecordOptions {
     pub hide_desktop_icons: bool,
 }
 
+impl RecordOptions {
+    /// Settings for masked capture, shared by permission preflight, the HUD and the encoder.
+    pub fn without_audio_and_overlays(mut self) -> Self {
+        self.system_audio = false;
+        self.microphone = false;
+        self.show_keystrokes = false;
+        self.highlight_clicks = false;
+        self
+    }
+}
+
 /// The finished file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recording {
@@ -130,7 +142,17 @@ pub struct EncoderInfo {
 
 /// Start recording. Returns once frames are flowing and the encoder is ready.
 pub fn start(o: RecordOptions) -> Result<Recorder> {
-    recorder::start(o)
+    recorder::start(o, None)
+}
+
+/// Record a silent copy without keystrokes or click overlays. The caller covers each fresh source
+/// picture in memory on the pacing thread before it reaches any encoder. A slow detector reduces
+/// the effective frame rate. A detector error stops recording and discards the partial file.
+pub fn start_masked(
+    o: RecordOptions,
+    cover: impl FnMut(&mut snap_core::RgbaImage, u64) -> Result<()> + Send + 'static,
+) -> Result<Recorder> {
+    recorder::start(o.without_audio_and_overlays(), Some(Box::new(cover)))
 }
 
 /// H.264 encoders available natively and through ffmpeg (hardware first).

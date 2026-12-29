@@ -50,6 +50,7 @@ impl App {
                 Command::StartRecording { target: RecordTarget::Monitor(active_monitor()), format: settings.recording.format }
             }
             Action::StopRecording => Command::StopRecording,
+            Action::FindText => overlay(OverlayMode::Find, None),
             Action::OcrRegion => overlay(OverlayMode::Ocr, pipeline),
             Action::DecodeCodesRegion => overlay(OverlayMode::Codes, pipeline),
             Action::TranslateRegion => overlay(OverlayMode::Translate, pipeline),
@@ -111,7 +112,12 @@ pub fn mode_work(mode: OverlayMode, pipeline: Option<String>, settings: &Setting
         OverlayMode::Translate => {
             Some(Work::Steps(vec![Step::Ocr { copy: false, as_markdown_table: false }, Step::Translate { target_lang: None }]))
         }
-        OverlayMode::Pin | OverlayMode::Record(_) | OverlayMode::Scroll | OverlayMode::ColorPicker | OverlayMode::Measure => None,
+        OverlayMode::Find
+        | OverlayMode::Pin
+        | OverlayMode::Record(_)
+        | OverlayMode::Scroll
+        | OverlayMode::ColorPicker
+        | OverlayMode::Measure => None,
     }
 }
 

@@ -3,40 +3,28 @@
 //! Accessibility and the rest as part of the terminal, so the user's grants to Snapoleon would not apply and the
 //! prompts would name the terminal. Such a start goes through LaunchServices instead, like a double-click.
 
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use snap_core::{ipc::Request, t};
 use snap_engine::agent::AppStart;
 
-/// `Some(exit code)` when this launch was handed to a copy of the app started through LaunchServices; `None` to run
-/// the app in this process: it was started by LaunchServices or launchd already, it is a bare binary with no bundle to
-/// start (`cargo run`), or `open` could not start the bundle.
+/// Return `None` to run here when already started by launchd or running a bare binary (`cargo run`).
 pub fn relaunch(request: Option<&Request>, background: bool) -> Option<ExitCode> {
     // launchd is the parent of everything LaunchServices starts: Finder, the Dock, Spotlight, login items, `open`.
     if std::os::unix::process::parent_id() == 1 {
         return None;
     }
-    let bundle = snap_engine::agent::app_bundle()?;
-    let Some(request) = request else {
-        let mut open = Command::new("open");
-        open.arg("-a").arg(&bundle);
-        if background {
-            open.args(["--args", snap_platform::autostart::BACKGROUND_ARG]);
-        }
-        return open.status().is_ok_and(|s| s.success()).then_some(ExitCode::SUCCESS);
-    };
-    // Start it in the tray, then hand the request over as a second launch would, so its answer (a path, a link,
-    // recognised text) still reaches this terminal.
-    match snap_engine::agent::start_app() {
-        AppStart::Answered => {}
-        // Nothing was started: running here is the only way left to serve the request.
-        AppStart::NotOpened => return None,
-        // A copy is (or may still be) starting through LaunchServices: running here too would leave a terminal-owned
-        // app, or a second instance racing it for the socket.
-        AppStart::NoAnswer => {
+    snap_engine::agent::app_bundle()?;
+    // Keep requests in this terminal until the tray is ready, so the answer still reaches the caller.
+    match snap_engine::agent::start_app(background || request.is_some()) {
+        AppStart::Answered => Some(match request {
+            Some(request) if !crate::ipc::forward(Some(request.clone()), background) => ExitCode::FAILURE,
+            _ => ExitCode::SUCCESS,
+        }),
+        // Starting a terminal-owned GUI here would silently change which process holds the privacy grants.
+        AppStart::NotOpened | AppStart::NoAnswer => {
             eprintln!("{}", t("app.ipc.no_answer"));
-            return Some(ExitCode::FAILURE);
+            Some(ExitCode::FAILURE)
         }
     }
-    Some(if crate::ipc::forward(Some(request.clone()), background) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }

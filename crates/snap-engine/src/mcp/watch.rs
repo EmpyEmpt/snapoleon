@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use snap_core::{Error, Result, t, tf};
 
 use super::visual;
+mod evidence;
+pub(super) use evidence::Evidence;
 
 const MAX_HISTORY_BYTES: usize = 96 * 1024 * 1024;
 const MAX_PRIOR: u64 = 8;
@@ -29,6 +31,9 @@ enum Condition {
     Settled,
     Dialog,
     Error,
+    NewError,
+    Control,
+    Progress,
     Samples,
 }
 
@@ -37,7 +42,10 @@ pub(super) struct Options {
     pub timeout_ms: u64,
     pub interval_ms: u64,
     condition: Condition,
-    text: Option<String>,
+    pub text: Option<String>,
+    pub role: Option<String>,
+    pub enabled: Option<bool>,
+    at_least: Option<f64>,
     stable_ms: u64,
     threshold: u8,
     min_changed_pixels: u64,
@@ -46,7 +54,18 @@ pub(super) struct Options {
 
 impl Options {
     pub(super) fn uses_ocr(&self) -> bool {
-        matches!(self.condition, Condition::TextAppears | Condition::TextDisappears | Condition::Error)
+        matches!(
+            self.condition,
+            Condition::TextAppears | Condition::TextDisappears | Condition::Error | Condition::NewError | Condition::Progress
+        )
+    }
+
+    pub(super) fn control(&self) -> bool {
+        self.condition == Condition::Control
+    }
+
+    pub(super) fn new_error(&self) -> bool {
+        self.condition == Condition::NewError
     }
 }
 
@@ -93,12 +112,15 @@ impl Number {
 pub(super) fn properties() -> Value {
     use Condition::*;
     let text = json!({"type":"string", "minLength":1, "description":t("watch.text")});
+    let role = json!({"type":"string", "minLength":1, "description":t("watch.role")});
+    let enabled = json!({"type":"boolean", "description":t("watch.enabled")});
+    let at_least = json!({"type":"number", "minimum":0, "description":t("watch.at_least")});
     json!({
         "condition": {"type":"string", "description":t("watch.condition"),
-            "enum":[TextAppears, TextDisappears, Changed, Stable, Settled, Dialog, Error, Samples]},
-        "text": text,
-        "wait_for": {"type":"object", "description":t("watch.wait_for"), "required":["text"], "additionalProperties":false,
-            "properties":{"text":text, "stable_ms":STABLE.schema()}},
+            "enum":[TextAppears, TextDisappears, Changed, Stable, Settled, Dialog, Error, NewError, Control, Progress, Samples]},
+        "text": text, "role":role, "enabled":enabled, "at_least":at_least,
+        "wait_for": {"type":"object", "description":t("watch.wait_for"), "additionalProperties":false,
+            "properties":{"text":text, "role":role, "enabled":enabled, "at_least":at_least, "stable_ms":STABLE.schema()}},
         "since_id": {"type":"string", "minLength":1, "description":t("watch.since_id")},
         "since": {"type":"string", "minLength":1, "description":t("watch.since")},
         "timeout_ms": TIMEOUT.schema(),
@@ -111,21 +133,26 @@ pub(super) fn properties() -> Value {
     })
 }
 
-fn normalize(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+pub(super) fn normalize(text: &str) -> String {
+    snap_ocr::nfc_lowercase(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// Validate the full request before opening a stream or reading an earlier capture.
 pub(super) fn parse(args: &Value) -> Result<Options> {
     let (condition, source) = if let Some(wait) = args.get("wait_for") {
-        if args.get("condition").is_some()
-            || args.get("text").is_some()
-            || !wait.as_object().is_some_and(|obj| obj.keys().all(|k| matches!(k.as_str(), "text" | "stable_ms")))
+        if ["condition", "text", "role", "enabled", "at_least"].iter().any(|key| args.get(key).is_some())
             || (args.get("stable_ms").is_some() && wait.get("stable_ms").is_some())
         {
             return Err(Error::invalid(t("watch.invalid_wait")));
         }
-        (Condition::TextAppears, wait)
+        let condition = if wait.get("role").is_some() || wait.get("enabled").is_some() {
+            Condition::Control
+        } else if wait.get("at_least").is_some() {
+            Condition::Progress
+        } else {
+            Condition::TextAppears
+        };
+        (condition, wait)
     } else {
         let condition = args
             .get("condition")
@@ -135,17 +162,35 @@ pub(super) fn parse(args: &Value) -> Result<Options> {
         (condition, args)
     };
     let text = source.get("text").and_then(Value::as_str).map(normalize).filter(|s| !s.is_empty());
+    let role = source["role"].as_str().map(normalize);
+    let enabled = source["enabled"].as_bool();
+    let at_least = source["at_least"].as_f64();
+    if condition == Condition::Control {
+        if args.get("privacy").is_some() {
+            return Err(Error::Policy(t("watch.private_control").into_owned()));
+        }
+        if role.is_none() && text.is_none() {
+            return Err(Error::invalid(t("watch.invalid_control")));
+        }
+    } else if role.is_some() || enabled.is_some() {
+        return Err(Error::invalid(t("watch.invalid_control")));
+    }
+    if (condition == Condition::Progress) != at_least.is_some() {
+        return Err(Error::invalid(t("watch.invalid_progress")));
+    }
     let text_required = matches!(condition, Condition::TextAppears | Condition::TextDisappears);
     if text.is_none() && (text_required || source.get("text").is_some()) {
         return Err(Error::invalid(t("watch.missing_text")));
     }
-    if text.is_some() && !(text_required || condition == Condition::Error) {
+    if text.is_some()
+        && !(text_required || matches!(condition, Condition::Error | Condition::NewError | Condition::Control | Condition::Progress))
+    {
         return Err(Error::invalid(t("watch.unused_text")));
     }
     let since_id = match (args.get("since_id"), args.get("since")) {
         (None, None) => None,
         (Some(Value::String(id)), None) | (None, Some(Value::String(id)))
-            if !id.trim().is_empty() && matches!(condition, Condition::Changed | Condition::Settled) =>
+            if !id.trim().is_empty() && matches!(condition, Condition::Changed | Condition::Settled | Condition::NewError) =>
         {
             Some(id.clone())
         }
@@ -176,6 +221,9 @@ pub(super) fn parse(args: &Value) -> Result<Options> {
         since_id,
         condition,
         text,
+        role,
+        enabled,
+        at_least,
         stable_ms,
         recent_frames: recent_frames as usize,
         timeout_ms: TIMEOUT.read(args)?,
@@ -231,8 +279,8 @@ pub(super) fn run(
     baseline: Option<Arc<RgbaImage>>,
     cancelled: impl Fn() -> bool,
     mut sample: impl FnMut() -> Result<Arc<Frame>>,
-    mut ocr: impl FnMut(&Arc<RgbaImage>) -> Result<String>,
-    mut dialog: impl FnMut() -> Result<Option<Value>>,
+    mut ocr: impl FnMut(&Arc<RgbaImage>) -> Result<Arc<snap_ocr::OcrResult>>,
+    mut inspect: impl FnMut(&Frame) -> Result<Evidence>,
 ) -> Result<Outcome> {
     use Condition::*;
     let check = || if cancelled() { Err(snap_core::Error::Cancelled) } else { Ok(()) };
@@ -243,12 +291,15 @@ pub(super) fn run(
     let mut previous_ocr = None;
     let mut ocr_runs = 0usize;
     let mut ocr_reuses = 0usize;
-    let mut text_present = false;
+    let mut provisional_runs = 0usize;
+    let mut last_provisional = 0usize;
+    let mut baseline_errors = evidence::ErrorBaseline::default();
     let mut anchor = baseline;
+    let mut error_reference = if options.new_error() { anchor.take() } else { None };
     let mut original = None;
     let mut changed = false;
     let mut since = None;
-    let mut dialog_found = None;
+    let mut evaluation = None;
     let (frame, at, matched) = loop {
         check()?;
         let tick = Instant::now();
@@ -262,7 +313,7 @@ pub(super) fn run(
             // This frame arrived too late to evaluate. Do not attribute the previous result to it.
             since = None;
             previous_ocr = None;
-            dialog_found = None;
+            evaluation = None;
             break (frame, at, false);
         }
         let ready = match options.condition {
@@ -285,36 +336,59 @@ pub(super) fn run(
                 }
                 options.condition == Stable || changed
             }
-            TextAppears | TextDisappears | Error => {
+            TextAppears | TextDisappears | Error | NewError | Progress => 'read: {
                 if previous_ocr.as_ref().is_none_or(|last| !Arc::ptr_eq(last, &image) && last != &image) {
+                    // An uncertain read proves neither presence nor absence. Retry even on
+                    // identical pixels, without carrying forward a prior match or quiet period.
+                    previous_ocr = None;
+                    evaluation = None;
+                    let first_reference = options.new_error() && samples == 1 && error_reference.is_none();
+                    if let Some(reference) = &error_reference {
+                        let baseline = ocr(reference)?;
+                        ocr_runs += 1;
+                        if baseline.provisional {
+                            last_provisional = samples;
+                            break 'read false;
+                        }
+                        baseline_errors.remember(&baseline, options.text.as_deref());
+                        error_reference = None;
+                    }
                     // A large snapshot can take time to compare even after the grab completed.
                     check()?;
                     if Instant::now() >= deadline {
-                        since = None;
-                        previous_ocr = None;
-                        break (frame, at, false);
+                        break 'read false;
                     }
                     let recognized = ocr(&image)?;
                     ocr_runs += 1;
-                    text_present = match &options.text {
-                        Some(needle) => normalize(&recognized).contains(needle),
-                        None => looks_like_error(&recognized),
-                    };
+                    if recognized.provisional {
+                        // Preserve the actual first sample for new_error, never its tentative text.
+                        if first_reference {
+                            error_reference = Some(image);
+                        }
+                        last_provisional = samples;
+                        break 'read false;
+                    }
+                    evaluation = Some(Evidence::text(options, &recognized, frame.window_region(), &mut baseline_errors));
                 } else {
                     ocr_reuses += 1;
                 }
                 // A new surface can have identical pixels. Keep its Arc so the next
                 // unchanged stream tick can skip even the byte comparison.
                 previous_ocr = Some(image);
-                text_present != (options.condition == TextDisappears)
+                evaluation.as_ref().is_some_and(|result| result.present) != (options.condition == TextDisappears)
             }
-            Dialog => {
-                dialog_found = dialog()?;
-                dialog_found.is_some()
+            Dialog | Control => {
+                let result = inspect(&frame)?;
+                let found = result.present;
+                evaluation = Some(result);
+                found
             }
             Samples => samples > options.recent_frames,
         };
         check()?;
+        if last_provisional == samples {
+            provisional_runs += 1;
+        }
         if !ready {
             since = None;
         }
@@ -346,14 +420,22 @@ pub(super) fn run(
         details["change_seen"] = json!(changed);
         details["delta"] = json!(visual::diff(&reference, &frame.image, options.threshold, 0));
     }
-    if previous_ocr.is_some() {
-        details["text_present"] = json!(text_present);
-    }
     if options.uses_ocr() {
         details["ocr_reuses"] = json!(ocr_reuses);
+        if provisional_runs > 0 {
+            details["provisional_runs"] = json!(provisional_runs);
+            if last_provisional == samples {
+                details["provisional"] = json!(true);
+            }
+        }
     }
-    if let Some(found) = dialog_found {
-        details["dialog"] = found;
+    if let Some(result) = evaluation {
+        if previous_ocr.is_some() {
+            details["text_present"] = json!(result.present);
+        }
+        if options.condition != Dialog || result.present {
+            result.write(&mut details);
+        }
     }
     check()?;
     Ok(Outcome { frame, details, recent: history.frames.into() })

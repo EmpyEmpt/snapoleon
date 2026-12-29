@@ -53,3 +53,31 @@ show = "Show in Finder"
 
 [video.a11y]
 playhead = "Playhead"
+
+[video.find]
+tab = "Find"
+label = "Text in recording"
+hint = "Word or phrase"
+scope = "Samples every {n} s on this device. Brief text may be missed. Results stay in this window."
+scan = "Scan text"
+clear = "Clear"
+done = "{engine} · {n} scanned"
+failed = "Scan interrupted"
+limit = "The search index is full. Export a shorter clip and scan it."
+empty = "No matches in sampled frames. Try a shorter phrase."
+
+[video.mask]
+tab = "Masks"
+draw = "Pause and drag to cover an area"
+notice = "Each mask covers the whole clip. Check movement before sharing. Only the exported copy is masked."
+busy = "Wait for the export or upload to finish before changing masks."
+name = "Mask {n}"
+select = "Selected mask"
+remove = "Remove mask"
+track = "For movement, seek to another frame and set a new position. The mask moves in a straight line between positions."
+set = "Set position here"
+redraw = "Drag a new rectangle for this mask."
+positions = "Positions"
+remove_key = "Remove this position"
+export = "The masked copy will have no sound. The original stays unchanged. Review the copy before sharing."
+run = "Export silent copy"

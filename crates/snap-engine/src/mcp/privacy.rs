@@ -60,7 +60,25 @@ pub(super) struct Privacy {
     detected: Vec<Rect>,
 }
 
+/// A report with the same mask count can cover entirely different text.
+/// Keep the request's actual policy in memory, outside of the wire metadata.
+#[derive(Clone, PartialEq)]
+pub(super) struct Scope {
+    kinds: Vec<RedactKind>,
+    manual: Vec<Rect>,
+}
+
+impl Scope {
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.kinds.capacity() * size_of::<RedactKind>() + self.manual.capacity() * size_of::<Rect>()
+    }
+}
+
 impl Privacy {
+    pub(super) fn scope(&self) -> Option<Scope> {
+        self.enabled().then(|| Scope { kinds: self.kinds.clone(), manual: self.manual.clone() })
+    }
+
     pub(super) fn parse(engine: &Engine, args: &Value) -> Result<Self> {
         let Some(value) = args.get("privacy") else { return Ok(Self::default()) };
         let invalid = || Error::invalid(t("mcp.privacy.invalid"));
@@ -123,6 +141,9 @@ impl Privacy {
             // The caller's recognition engine and single-line hint apply only to
             // the already masked result. Always scan the entire original here.
             let ocr = snap_ocr::recognize_private(image, &engine.settings().ocr).map_err(|_| failed())?;
+            if ocr.provisional {
+                return Err(failed());
+            }
             // Scan once across lines so a multiline private key covers its body as well as its header.
             // Hide whole affected lines: OCR word boundaries can split punctuation and token fragments.
             let mut text = String::new();

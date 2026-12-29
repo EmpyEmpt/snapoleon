@@ -99,6 +99,16 @@ pub(crate) struct Progress {
 impl App {
     /// Show a notice: a toast when an app window is focused, an OS notification otherwise.
     pub(crate) fn notice(&mut self, sh: &mut Shell<AppEvent>, notice: Notice) {
+        if sh.offscreen() {
+            tracing::warn!("{}", notice.title);
+            return;
+        }
+        // The first native notification can raise a permission prompt during a background launch.
+        // Preserve the full notice (including any report path) for a focused app window instead.
+        if self.defer_startup_notices {
+            self.startup_notices.push(notice);
+            return;
+        }
         let focused = self.focused.filter(|win| self.slots.contains_key(win));
         if let Some((win, slot)) = focused.and_then(|win| Some((win, self.slots.get_mut(&win)?))) {
             let kind = match notice.kind {

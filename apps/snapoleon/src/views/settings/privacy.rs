@@ -20,7 +20,7 @@ use crate::views::{
 
 pub fn show(ui: &mut Ui, rc: &mut Rows, cx: &mut ViewCx, set: &mut Settings) {
     if cfg!(target_os = "macos") {
-        permissions(ui, rc, cx, set.recording.show_keystrokes);
+        permissions(ui, rc, cx, set.recording.show_keystrokes && !set.recording.live_masks);
     }
     redaction(ui, rc, &mut set.privacy);
 }

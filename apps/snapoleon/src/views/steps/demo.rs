@@ -24,8 +24,11 @@ pub enum Demo {
 }
 
 pub fn mode() -> Option<Demo> {
-    let value = std::env::var("SNAPOLEON_DEV_DEMO").ok()?;
-    Some(if value == "guide" { Demo::Guide } else { Demo::Session })
+    let value = std::env::var("SNAPOLEON_DEV_DEMO").ok();
+    if value.is_none() && !crate::dev::offscreen() {
+        return None;
+    }
+    Some(if value.as_deref() == Some("guide") { Demo::Guide } else { Demo::Session })
 }
 
 const CAPTIONS: [(&str, &str, &str); 6] = [
@@ -38,6 +41,9 @@ const CAPTIONS: [(&str, &str, &str); 6] = [
 ];
 
 fn screen() -> Option<RgbaImage> {
+    if crate::dev::offscreen() {
+        return crate::dev::demo_screenshot();
+    }
     let monitor = snap_capture::monitors().ok()?.into_iter().find(|m| m.is_primary)?;
     snap_capture::capture_monitor(monitor.index, &CaptureOptions::default()).ok().map(|c| c.image)
 }

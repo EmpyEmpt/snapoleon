@@ -33,7 +33,10 @@ const GROUPS: [(&str, &[Action]); 5] = [
         ],
     ),
     ("hotkeys.group.record", &[Action::RecordRegion, Action::RecordScreen, Action::RecordGif, Action::StopRecording]),
-    ("hotkeys.group.text", &[Action::OcrRegion, Action::DecodeCodesRegion, Action::TranslateRegion, Action::ColorPicker, Action::Measure]),
+    (
+        "hotkeys.group.text",
+        &[Action::FindText, Action::OcrRegion, Action::DecodeCodesRegion, Action::TranslateRegion, Action::ColorPicker, Action::Measure],
+    ),
     ("hotkeys.group.pin", &[Action::PinRegion, Action::PinClipboard, Action::StepCaptureToggle, Action::OpenEditorFromClipboard]),
     ("hotkeys.group.app", &[Action::OpenLibrary, Action::OpenSettings]),
 ];

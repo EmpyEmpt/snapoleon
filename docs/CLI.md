@@ -3,10 +3,10 @@
 Run `snapoleon --help` and `snapoleon <command> --help` for the authoritative option list (the text follows the
 app language).
 
-`snapoleon` with no arguments starts the tray app. The app is a single instance: if one is already running, a
-second invocation forwards its arguments to it over local IPC and exits, so `snapoleon capture` from a script or a
-compositor key binding opens the overlay of the running app. When no instance is running, the command runs
-headless where that makes sense.
+`snapoleon` with no arguments starts the tray app. A request to open a view, such as
+`snapoleon capture` without an output target, goes to the running GUI over local IPC if available.
+File OCR, QR decoding, list commands and the MCP server run in the invoked process even
+when the GUI is open. An existing MCP server keeps its own loaded binary until restarted.
 
 A bare first argument is understood without a subcommand, which is how desktop entries (`snapoleon %U`), file
 associations and drag-and-drop call the app: `snapoleon snapoleon://capture_region` is `snapoleon url ...`, and
@@ -42,7 +42,7 @@ for it and sets `$LASTEXITCODE`. Desktop shortcuts use `snapoleon-gui.exe` to la
 | Command | Purpose |
 |---|---|
 | `snapoleon capture` | Capture a region, window, monitor or full screen; optionally run a pipeline and print or copy the result. |
-| `snapoleon record` | Start or stop a screen recording. |
+| `snapoleon record` | Open the recorder or [record a specific target](#recording-and-live-privacy). |
 | `snapoleon ocr <image>` | [Read text](#choosing-an-ocr-engine) from an image or stdin. |
 | `snapoleon qr decode <image>` / `qr encode <text>` | Decode QR codes and barcodes, or draw a QR code. |
 | `snapoleon upload <file>` | Upload a file to a configured destination and print the link. |
@@ -58,10 +58,21 @@ for it and sets `$LASTEXITCODE`. Desktop shortcuts use `snapoleon-gui.exe` to la
 | `snapoleon quit` | Quit the running app (does nothing when it is not running). |
 | `snapoleon url <snapoleon://...>` | Handle a `snapoleon://` URL (used by the OS URL scheme registration). |
 
+## Recording and live privacy
+
+Run `snapoleon record` without arguments to choose the area in the app and use its
+[live masking settings](APP.md#mask-private-text-during-recording).
+
+With `--region`, `--window` or `--monitor`, the CLI records directly and cannot apply live masks.
+If **Mask private text while recording** is enabled, the command exits with code 2 before
+requesting screen access. To deliberately make one unmasked recording, add `--allow-unmasked`
+with a target. Saved audio and input overlay preferences apply where supported. The flag
+leaves settings unchanged and recording policy still applies. With live masking off,
+targeted commands work without this flag. See `snapoleon record --help` for options.
+
 ## Choosing an OCR engine
 
-The [private Mac build](MACOS.md#private-sokol-build) includes Sokol, an on-device recognizer for
-English and Russian. To check a specific executable, run `snapoleon doctor --json` and look for
+The [private Mac build](MACOS.md#private-sokol-build) includes multilingual Sokol OCR. To check a specific executable, run `snapoleon doctor --json` and look for
 `ocr.sokol_compiled`. This checks the build without loading the model. To verify a read, inspect
 `engine` in the OCR result.
 
@@ -77,17 +88,23 @@ snapoleon ocr - --line --profile < status-line.png
 | Request | Behavior |
 |---|---|
 | Omit `--engine` | Use the saved [Recognition engine](MACOS.md#desktop-ocr-settings). A fresh profile uses **Automatic**, which tries system OCR first. |
-| `--engine sokol` | Require the embedded bilingual model regardless of the language list. A blank read stays empty. An unavailable or failed engine returns an error. |
+| `--engine sokol` | Require the local Sokol reader regardless of the language list. A blank read stays empty. An unavailable or failed engine returns an error. |
 | `--engine native` | Require system OCR, Apple Vision on macOS or Windows.Media.Ocr on Windows. Linux has no native backend. |
-| `--engine auto` | On a Mac, try Sokol for English and Russian. Use Vision for other language preferences, a failed or empty read, or any uncertain line. Windows uses system OCR and Linux uses local Tesseract. |
+| `--engine auto` | On a Mac, use Sokol for covered language preferences. Vision handles unsupported languages, failures, empty reads and uncertain text once ready. Windows uses system OCR and Linux uses local Tesseract. |
 
 The override lasts for one request. On a Mac, `auto` checks the **entire** selected language list, or
-the macOS preferred languages if no selection is saved. An additional language such as French sends
-the whole image to Vision, even when the visible text is English. Check for `"engine":"sokol"` or
-`"engine":"vision"` in the result. For Sokol, `language` is `"en,ru"`, the model's alphabet.
+the macOS preferred languages if no selection is saved. See `ocr.sokol_languages` in
+`snapoleon doctor --json` for the configured coverage. The compact distribution reads 16
+languages. The multilingual distribution adds eight using [local recognition packs](MACOS.md#desktop-ocr-settings).
+
+Read `engine` to distinguish `sokol`, `sokol+local-packs` and `vision`. Sokol reports the
+detected page `language`, including `mul` for mixed text and `und` where evidence is weak.
+Each line can include `language`, `script` and `language_confidence`. In Auto mode, a nonempty
+uncertain result can have `provisional: true` while Vision is cold. For a definitive native
+read, use `--engine native`. An explicit Sokol request never starts Vision for recognition.
 
 Use `--region x,y,w,h` for one rectangle inside the source image. Both line and word boxes keep the original image origin.
-Use `--literal` to skip Sokol script and spacing corrections or Vision language correction.
+Use `--literal` to skip Sokol contextual corrections and inline splitting or Vision language correction.
 Use `--line` only when the image or region contains a single line. It skips page detection and
 selects Sokol even if the desktop uses another engine. Pair it with `--engine auto` to allow a
 fallback. It conflicts with `--engine native`. Omit both `--line` and `--profile` for `--markdown`
@@ -96,13 +113,17 @@ or `--tsv` tables. Word boxes from Sokol are estimates in original image pixels.
 Use `--code` for screenshots of monospaced source. Crop to the editor when possible. This
 format estimates indentation, preserves vertical gaps and removes a detected gutter of
 consecutive line numbers. `--code --json` keeps the original unformatted lines and boxes
-alongside the formatted `text`. `--literal` separately controls character correction.
+alongside the formatted `text`. In Sokol code mode the formatter can also compare
+the height of a member name’s first letter with nearby lowercase glyphs in the
+same monospaced identifier. This can change the case in formatted text.
+`--literal` disables the glyph comparison and reader corrections.
 Review the result before executing any code or command.
 
 `--profile` implies JSON. Inside `profile`, `source_ms` covers reading and decoding the image.
 `ocr_ms` includes recognition and any first-use model setup. `total_ms` covers both and result
-preparation, excluding process startup and stdout delivery. For Sokol, `active_device` identifies
-the selected compute backend. `model_step` identifies the embedded weights. Each CLI invocation starts a new process. Use [MCP](MCP.md#incremental-ocr) for
+preparation, excluding process startup and stdout delivery. For Sokol, `active_device` reports
+the embedded reader's backend after the read. It can change during warmup, and local packs
+can run separately. `model_step` identifies the embedded weights. Each CLI invocation starts a new process. Use [MCP](MCP.md#incremental-ocr) for
 repeated observations with a shared model and incremental recognition.
 
 ### OCR in redaction pipelines
@@ -183,7 +204,7 @@ the text. These take `--json` for the full result:
 | `history search --json` | the library entries |
 | `pipeline list --json` / `pipeline run ... --json` | the pipelines / the outcome, as for `capture` |
 | `list monitors --json` / `list windows --json` | the same objects as the MCP `list_monitors` / `list_windows` |
-| `doctor --json` | `version`, `os`, `os_version`, `arch`, `exe`, `portable`, `bundle`, `signature`, `host_app`, `on_path`, `paths`, `permissions`, `app`, `ocr.sokol_compiled`, `ocr.model_step` |
+| `doctor --json` | `version`, `os`, `os_version`, `arch`, `exe`, `portable`, `bundle`, `signature`, `host_app`, `on_path`, `paths`, `permissions`, `app`, `ocr.sokol_compiled`, `ocr.model_step`, `ocr.sokol_languages` |
 
 Named capture pipelines run in the desktop app. The CLI rejects combining `--pipeline` with headless output
 options (`--json`, `--out`, `--format`, `--copy`) or `--cursor` and `--delay`.
@@ -236,6 +257,8 @@ target. Everything after `?` is ignored, so a link cannot carry a region, window
 - `capture_monitor`, `capture_all_monitors` and `capture_last_region` open the region overlay, and `record_screen`
   opens the region recorder, because a link must not capture or record the screen on its own.
 - `step_capture_toggle` is refused.
+- `snapoleon://find_text` opens [Find](APP.md#find-copy-and-translate) and starts local OCR on a frozen
+  snapshot of the displays. The link cannot supply a query, copy the result or start translation.
 - `snapoleon://library` and `snapoleon://settings` open those windows.
 - There are no `edit` or `pin` links. To open or pin a file use `snapoleon edit <path>` / `snapoleon pin <path>`
   (file associations do this), and for a non-interactive capture with a region, window, monitor or pipeline use

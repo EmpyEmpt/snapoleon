@@ -149,7 +149,7 @@ vocabulary; the "view must send back" column is what the receiving view owes the
 | Command | goes to | the view must... |
 |---|---|---|
 | `StartCapture { action, pipeline }` | `actions::start_action`: overlay, immediate capture job, or the view an `Action` names | (app-internal) |
-| `OpenOverlay(OverlayRequest)` | `overlay::open` | on finish push `actions::overlay_commands(result, &request, cx.settings)` and close every window of the session. `OverlayMode`: Region, Window, Element, Ocr, Codes, Translate, Pin, Record(format), Scroll, ColorPicker, Measure. `OverlayResult`: `Selected(capture)` (selection confirmed), `Action(OverlayAction, capture)` (instant-toolbar button), `Color(ColorSample)`, `Measured(Measurement)`, `Cancelled`. Only one overlay at a time (`open` returns if one exists). |
+| `OpenOverlay(OverlayRequest)` | `overlay::open` | on finish push `actions::overlay_commands(result, &request, cx.settings)` and close every window of the session. `OverlayMode`: Region, Window, Element, Find, Ocr, Codes, Translate, Pin, Record(format), Scroll, ColorPicker, Measure. `OverlayResult`: `Selected(capture)` (selection confirmed), `Action(OverlayAction, capture)` (instant-toolbar button), `Color(ColorSample)`, `Measured(Measurement)`, `Cancelled`. Only one overlay at a time (`open` returns if one exists). |
 | `CaptureAndRun { request, work, reply }` | worker job: `engine.capture` then pipeline or steps | (no view) |
 | `RunPipeline { capture, pipeline }` / `RunSteps { capture, steps }` | worker job: `engine.run` / `engine.run_steps` with `GuiPipelineUi` | (no view). Use `RunSteps` for editor/overlay buttons (Copy, Save, Upload, Pin...). Progress, notices and errors are shown by the app. |
 | `ProcessFile { path, pipeline, reply }` | worker job: `engine.run_file` | (no view) |
@@ -197,9 +197,58 @@ vocabulary; the "view must send back" column is what the receiving view owes the
   CaptureRegion/Window/Element/Scrolling -> overlay; CaptureMonitor/AllMonitors/LastRegion ->
   immediate job; CaptureDelayed -> the count-down tile (`views::countdown`), then the region overlay; RecordRegion/Gif
   -> overlay in record mode; RecordScreen -> `StartRecording` on the monitor under the cursor;
-  Ocr/DecodeCodes/Translate/PinRegion/ColorPicker/Measure -> overlay modes; PinClipboard,
+  FindText/Ocr/DecodeCodes/Translate/PinRegion/ColorPicker/Measure -> overlay modes; PinClipboard,
   OpenEditorFromClipboard -> clipboard image or a notice; StepCaptureToggle, OpenLibrary,
   OpenSettings -> their views.
+
+## Recording search and privacy
+
+### Find text after recording
+
+Open a saved recording in the video editor, choose **Find** (Cmd/Ctrl+F) and **Scan text**.
+Enter a word or phrase from one line. Matching ignores case and folds repeated whitespace.
+Click a timestamp to pause and jump to the first matching sample in a run. A gold outline
+marks matching lines on sampled frames. The timestamp is approximate. Brief appearances,
+unusual layouts and recognition errors can leave gaps.
+
+The scan runs locally on demand over the full source, including material outside the trim.
+It starts at one frame per second, widening the interval to stay within 1,200 samples.
+There is a 16 MiB budget for indexed lines. If the scan stops early, results may be partial.
+The worker uses a single Sokol session on builds that include it, otherwise system OCR or
+local Tesseract. Video decoding depends on the native reader or an available FFmpeg.
+On macOS, each native seek drains its own autorelease pool so the worker can release
+decoded surfaces between samples.
+Cancel, clear, change a mask or close the editor to discard the in-memory results.
+
+### Cover a region in a saved video
+
+On **Masks**, pause and drag over a region. Each cover lasts the whole clip. To follow motion,
+seek to another frame, choose **Set position here** and draw the new bounds. The editor moves
+the cover in a straight line between positions and holds the first and last positions out to
+the ends. Check the transitions in playback. Subsequent scans apply these masks before OCR.
+
+**Export silent copy** writes a separate video with opaque covers and no audio. Review that
+file before sharing. The original, any existing Library entry and its thumbnail remain
+unchanged. Closing the editor loses unexported mask positions.
+
+### Mask private text during recording
+
+**Settings → Recording → Mask private text while recording** is off by default. It affects
+new recordings made in the app. The desktop and other apps' screen shares remain visible.
+Before the countdown, the app prepares local OCR with a synthetic title. You can cancel
+preparation without starting capture. An unavailable recognizer prevents capture, and
+a recognition error during capture stops the recording.
+
+Before encoding each new frame selected by the recorder, a separate detector uses system
+OCR (Apple Vision on macOS, Tesseract on Linux) and the categories selected in **Privacy**.
+It blacks out entire detected lines, follows overlapping detections and holds the last
+location for up to 1.5 seconds of recording time after a miss. Rapid motion and unread
+text can expose details. Recognition may lower the frame rate. Review the file before sharing.
+
+The recording is silent, without click or key overlays, automatic clipboard copies or window
+context. Your usual audio and overlay preferences stay saved. MP4 opens in the editor after
+stopping. GIF and WebP are saved directly. See [targeted CLI recordings](CLI.md#recording-and-live-privacy)
+for the separate opt-out required by headless commands.
 
 ## History changes
 
@@ -224,6 +273,45 @@ each session opens and closes its own, turning it on opens them (`overlay::set_i
 its last window), and a tray-less app has none either. Use `overlay::active()` to ask whether a session is running;
 `windows_with_tag(overlay::TAG)` also finds the resting covers. `overlay ready N ms after the hotkey` in the log is
 the measurement (about 30 ms on a 2560x1440 monitor).
+
+### Find, copy and translate
+
+`FindText` opens `OverlayMode::Find` from the tray, `snapoleon://find_text` or a shortcut
+assigned in **Settings → Hotkeys** (`action = "find_text"`). There is no default global binding.
+Pressing an assigned capture or Find hotkey with an overlay open cancels that session. To search
+within a region, use the magnifier on the region toolbar or Cmd/Ctrl+F after drawing the rectangle.
+Cmd/Ctrl+F also enters Find before a selection in the region, OCR and translation overlays.
+
+Find reads a frozen snapshot once, using the configured OCR engine on the selected crop or each
+display. Reopen it to refresh the snapshot. A phrase must fit on one recognized line. Matching
+normalizes Unicode to NFC, lowercases the text and collapses whitespace runs. The original
+text supplies the selection. With the query focused, Enter and Shift+Enter cycle through matches.
+
+Click a word or double-click a line. A click on a Han, kana or Thai character picks one grapheme.
+Drag for a range or hold Option/Alt while dragging for a rectangle. Word boxes and positions
+inside a word can be estimates. On macOS, Core Text shapes complex scripts in the result preview
+and estimates their caret positions. Focused edits use egui, with limited bidirectional cursor support.
+
+**Code** estimates indentation and can omit a detected line-number gutter. A detected grid adds
+**Table** (HTML with tab-separated plain text) and **Markdown**. Cmd/Ctrl+C copies the active
+selection or current match in the preview format. Selected query text takes precedence.
+With an empty query, Cmd/Ctrl+A selects all recognized text once scanning finishes. A successful
+preview copy closes the overlay. A failed write leaves it open. Find bypasses the history pipeline.
+
+**Translate on screen** opens a local preview after the user draws a rectangle. In Find, select
+text and choose **Translation** to open the same panel. **Translate**
+sends the selected text once to the configured provider and shows the reply in that panel.
+The 24 target choices in Settings, the text result and Find are separate from OCR language coverage.
+Actual translation support depends on the provider. A configured regional target is preserved.
+
+**Go live** requires a rectangle inside one identifiable source window. To create one in Find,
+hold Option/Alt while dragging. Starting live translation closes the frozen
+overlay and opens a movable pin. The pin reads that window by ID, crops locally and sends the
+initial nonempty text and subsequent changes to the chosen provider. Changing tabs or documents
+in the same window can change what gets sent. The worker waits 650 ms after each pass, so a slow
+translation can skip intermediate changes. Pause or close stops future sends. A request already
+in flight may finish. Moving, resizing or losing the source window, changing translation settings
+or disabling AI by policy stops the worker. Moving the pin leaves the source rectangle fixed.
 
 ## Jobs
 
@@ -286,53 +374,50 @@ Keys under `app.*` belong to the app core (tray, notices, startup).
 
 ## Dev harness
 
-Run one view in isolation with realistic demo data:
+Render a private macOS preview with demo data in one command.
 
-```
-SNAPOLEON_DEV=editor cargo run -p snapoleon
-SNAPOLEON_DEV=settings SNAPOLEON_DEV_PAGE=hotkeys SNAPOLEON_DEV_THEME=light cargo run -p snapoleon
-SNAPOLEON_DEV=library SNAPOLEON_DEV_SHOT=$TEMP/library.png cargo run -p snapoleon   # saves a screenshot and quits
+```sh
+SNAPOLEON_DEV=settings SNAPOLEON_DEV_PAGE=hotkeys SNAPOLEON_DEV_SHOT="$TMPDIR/snapoleon-hotkeys.png" cargo run --locked -p snapoleon --bin snapoleon
 ```
 
-| variable | effect |
+| Variable | Effect |
 |---|---|
-| `SNAPOLEON_DEV=<view>` | `overlay editor pin recorder video library text settings onboarding about steps combine diff scroll colors`. Opens that view; no tray, hotkeys, IPC, autostart or URL scheme; the process ends with the last window. |
+| `SNAPOLEON_DEV=<view>` | `overlay editor pin recorder video library text settings onboarding about steps combine diff scroll colors`. Loads that view without tray, hotkeys, IPC, autostart or URL scheme. |
 | `SNAPOLEON_DEV_PAGE` | settings page key: `general capture hotkeys pipelines destinations links recording text_ai privacy history advanced` |
-| `SNAPOLEON_DEV_MODE` | overlay mode: `region window element ocr codes translate pin record gif scroll color measure` |
-| `SNAPOLEON_DEV_VIDEO` | video file for the `video` view (default: a generated slideshow) |
+| `SNAPOLEON_DEV_MODE` | overlay mode: `region window element find ocr codes translate pin record gif scroll color measure` |
+| `SNAPOLEON_DEV_VIDEO` | Video file for the `video` view. With an explicit file in a macOS offscreen preview, `SNAPOLEON_DEV_MODE=find` opens Find and an optional `SNAPOLEON_DEV_QUERY` scans locally and jumps to the first match. Allow time for OCR with `SNAPOLEON_DEV_SHOT_DELAY_MS`. Mode `masks` opens Masks and `SNAPOLEON_DEV_DEMO=1` previews a moving cover at the clip midpoint. Neither writes a video. |
 | `SNAPOLEON_DEV_THEME` | `light` or `dark` |
 | `SNAPOLEON_DEV_LANG` | `en` or `ru` |
-| `SNAPOLEON_DEV_SHOT=<path.png>` | after `SNAPOLEON_DEV_SHOT_DELAY_MS` (default 1500) screenshot the view's first window via `snap_capture::capture_window` on its native id (fails if the window is unavailable), print the path, quit. Windows that hide themselves from captures (recorder and scroll HUDs) are un-hidden for the shot. On macOS this runs with the terminal's Screen Recording permission and goes through the capture code under test; screenshot the window with peekaboo instead (below). |
+| `SNAPOLEON_DEV_SHOT=<path.png>` | Save the first view after `SNAPOLEON_DEV_SHOT_DELAY_MS` (default 1500), print the path and quit. On macOS this always renders offscreen. Other platforms capture the native window. |
+| `SNAPOLEON_DEV_FOREGROUND=1` | macOS only. Humans can opt in to an interactive window by omitting `SNAPOLEON_DEV_SHOT`. |
 | `SNAPOLEON_DEV_DEMO` | `1`: demo content where a view would otherwise wait for real input: the steps HUD records a simulated session, the scroll view "scrolls" the screen below its area, the colors tool starts with sample picks. `guide`: the steps view opens the guide editor on a finished demo guide. |
 | `SNAPOLEON_DEV_EDITOR_*` | editor state for screenshots (`views/editor/demo.rs`): `_DEMO=1` sample shapes, `_TOOL=<id>` active tool, `_SELECT=last\|all`, `_TAB=beautify\|text\|export`, `_PANEL=0` hides the side panel, `_BEAUTIFY=1`, `_EDIT_TEXT=1`, `_RUN=ocr\|redact`, `_OPEN=<file.snap>`, `_PII=1` a page with personal data instead of the screenshot. |
-| `SNAPOLEON_DEV_SCREEN=<image>` | use this picture instead of a live screenshot of the primary monitor as the demo source (editor, pin, combine, diff, library thumbnails), for screenshots that must not show the real screen. |
-| `SNAPOLEON_DEV_SHARED_DATA` | use the real settings, history and logs instead of the private ones |
+| `SNAPOLEON_DEV_SCREEN=<image>` | use this picture instead of a live screenshot of the primary monitor as the demo source (overlay, editor, pin, combine, diff, library thumbnails). Offscreen previews can only read supplied pixels. |
+| `SNAPOLEON_DEV_TEXT` | Synthetic sample text for the offscreen `text` view. |
+| `SNAPOLEON_DEV_QUERY`, `SNAPOLEON_DEV_FIND_AREA`, `SNAPOLEON_DEV_FIND_FORMAT` | With `SNAPOLEON_DEV=overlay`, `SNAPOLEON_DEV_MODE=find` and `SNAPOLEON_DEV_SCREEN`, prefill a search, select a crop in image pixels (`x,y,w,h`) or preview `code`, `table`, `markdown` or `translate`. Offscreen Find previews disable clipboard writes and translation requests. In interactive fixture mode the live pin watches the supplied image file only. |
+| `SNAPOLEON_DEV_SHARED_DATA` | Use real settings, history and logs. Rejected for macOS offscreen previews. |
 | `SNAPOLEON_RENDERER` | not a dev-only variable: `wgpu` or `glow` forces that renderer (and `glow` never falls back); `glow-fail` makes OpenGL context creation fail on purpose, to test the fallback. The log line `snap-shell renderer` says what is in use. See "Renderer" below. |
 
-Demo data: `editor`, `pin`, `combine` and `diff` use real crops of a screenshot of the primary
-monitor taken at startup; `library` seeds an empty history with 14 entries (files, thumbnails,
-OCR text, tags, favorites, links) the first time; `text` shows a mixed English and Russian
-sample; `settings` opens the requested page; `video` generates a slideshow MP4 when possible.
-
-Dev runs use **portable data** (`<exe dir>/data` for a source build, `$TMPDIR/app.snapoleon.dev/data` for a signed macOS bundle), so
-they never touch the installed app's settings or history. The log is in `data/logs/snapoleon.log`.
-Read your screenshots (the Read tool shows PNGs) and fix what looks off before you report.
+Dev runs use **portable data** (`<exe dir>/data` for a source build, `$TMPDIR/app.snapoleon.dev/data` for a signed
+macOS bundle). The log is in `data/logs/snapoleon.log`. The library can seed a demo history with thumbnails,
+text, tags, favorites and links. The text view shows English and Russian samples.
 
 ### On macOS
 
-`cargo run` starts the app as part of the terminal, which is fine for the harness. For capture, permissions,
-notifications, hotkeys and links use the signed bundle (`packaging/macos/bundle.sh --debug --install`, see
-`docs/MACOS.md`). To look at a window, use peekaboo, which reads windows without focusing them, even when covered:
+A shot bypasses the native event loop. The shell renders egui into a Metal texture at 2× and writes a PNG.
+No window can take focus or sit above another application. Screen Recording permission is unnecessary.
+Previews show app content only. Native title bar controls, menus, accessibility and desktop interactions
+require separate interactive verification.
 
-```
-peekaboo window list --app snapoleon --json               # ids, titles, frames
-peekaboo see --window-id <id> --no-elements --path out.png
-```
+Supply `SNAPOLEON_DEV_SCREEN` with a fixture image for editor, overlay, pin, combine, diff and demo thumbnails.
+Pass a local video with `SNAPOLEON_DEV_VIDEO` or supply an image for a generated slideshow. Steps, recorder and
+scroll previews never capture live input. The recorder displays a simulated HUD. The preview
+does not exercise the live detector, recording permissions or the encoder.
+Without a shot path, macOS refuses to launch a dev view unless a human explicitly sets
+`SNAPOLEON_DEV_FOREGROUND=1`. Agents must use offscreen previews and leave the user's desktop alone.
 
-Window lists also show an untitled, invisible 500x500 window owned by Snapoleon at the bottom-left of the main screen.
-It is not ours: it is `TUINSWindow`, the text input system's cursor accessory (input source and Caps Lock indicator),
-which macOS creates for every app whose window has a text field. Leave it alone (suppressing the text input context
-would break IME in text fields); `snapoleon list windows` and the MCP `list_windows` filter it out.
+Capture, permissions, notifications, hotkeys and links depend on the signed bundle. See [MACOS.md](MACOS.md)
+for intentional interactive work.
 
 ## Renderer
 

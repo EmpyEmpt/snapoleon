@@ -50,3 +50,44 @@ hint = "whole screen"
 [overlay.alert]
 title = "macOS is waiting for an answer"
 body = "A system dialog is open. Answer it, then press the shortcut again."
+
+[overlay.find]
+label = "Find on screen"
+scanning = "Reading text on this screen…"
+failed = "Couldn’t read this screen. Close Find and try again."
+copy_failed = "Couldn’t copy the selection. Try again."
+hint = "Click a word or drag to select text. Alt-drag to select a block."
+no_match = "No matches. Try a shorter word or check the spelling."
+match = "Match {current} of {total}"
+select_all = "Select all recognized text"
+previous = "Previous match"
+next = "Next match"
+dock = "Move the panel to the other edge"
+code = "Code"
+code_tip = "Indentation estimated from spacing"
+copy_code = "Copy code"
+markdown = "Markdown"
+translation = "Translation"
+chars = "Characters  {count}"
+cells = "Table  {size}"
+send = "Translate sends the selected text to {service}."
+no_translation = "The service returned an empty translation. Try again."
+
+[macos.overlay.find]
+hint = "Click a word or drag to select text. Option-drag to select a block."
+
+[overlay.live]
+title = "Live translation"
+select = "To translate changes, Alt-drag a rectangle inside one window."
+start = "Go live"
+send = "Translate sends this text to {service} once. Go live also sends new text from this area until you pause or close the translation."
+running = "Live translation · {lang}"
+paused = "Paused · {lang}"
+pause = "Pause translation"
+resume = "Resume translation"
+stop = "Stop translation"
+changed = "The source window changed. Select the area again."
+provider_changed = "Translation settings changed. Select the area again."
+
+[macos.overlay.live]
+select = "To translate changes, Option-drag a rectangle inside one window."

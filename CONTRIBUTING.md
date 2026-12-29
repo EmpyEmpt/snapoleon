@@ -32,8 +32,10 @@ for capture, permissions, notifications, hotkeys or `snapoleon://` links. For th
 1. `brew install nasm` and the Xcode command line tools (`xcode-select --install`).
 2. Once per Mac: `packaging/macos/make-signing-identity.sh`. It creates a local signing certificate, so builds keep
    one code signature and macOS keeps their permissions across rebuilds.
-3. `packaging/macos/bundle.sh --debug --install` builds, signs and installs `/Applications/Snapoleon.app` and starts
-   it. `--run` opens the build without installing.
+3. `packaging/macos/bundle.sh --debug --install` builds, signs and installs `/Applications/Snapoleon.app`.
+   Save edits and quit the running GUI first. After saving, `--restart-running` lets the installer
+   quit the running GUI and reopen it in the background. Add `--run` to open the app explicitly.
+   With `--run` alone, the script opens the build without installing.
 4. Reset the permissions to test first-run flows: `bundle.sh --reset-permissions`, or
    `tccutil reset ScreenCapture|Accessibility|ListenEvent|Microphone app.snapoleon` plus
    `defaults delete app.snapoleon SnapoleonAskedScreenRecording|SnapoleonAskedAccessibility` (the app's memory that it

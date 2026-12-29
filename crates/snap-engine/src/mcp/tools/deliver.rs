@@ -31,7 +31,7 @@ impl Tools {
     ) -> Result<Output> {
         let start = Instant::now();
         let mode = output_mode(args, default)?;
-        let region = if args["id"].is_string() { render::region(args)? } else { None };
+        let region = if args["id"].is_string() || args["capture_id"].is_string() { render::region(args)? } else { None };
         let max_side = number(args, "max_side", 64, 4096, MAX_IMAGE_SIDE.into())? as u32;
         let bounds = Rect::new(0, 0, frame.image.width(), frame.image.height());
         let view = region.unwrap_or(bounds);
@@ -103,7 +103,7 @@ impl Tools {
                     let key = if profile.get("incremental").is_some() { "delivery_incremental" } else { "incremental" };
                     profile[key] = stats;
                 }
-                data["engine"] = json!(ocr.result.engine);
+                ocr::metadata(&mut data, &ocr.result);
                 data["text"] = json!(ocr.result.text());
             }
             "metadata" if before.is_none() => {}

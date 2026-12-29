@@ -32,7 +32,9 @@ pub(crate) struct Core<E: Send + 'static> {
     pub app_id: String,
     pub theme_init: Box<dyn Fn(&egui::Context)>,
     pub proxy: Proxy<E>,
-    pub gfx: Gfx,
+    pub gfx: Option<Gfx>,
+    #[cfg(target_os = "macos")]
+    pub previews: std::collections::BTreeMap<WindowKey, WindowSpec>,
     pub windows: HashMap<WindowKey, WindowState>,
     pub ids: HashMap<WindowId, WindowKey>,
     pub next_key: WindowKey,
@@ -49,6 +51,25 @@ pub(crate) struct Core<E: Send + 'static> {
 }
 
 impl<E: Send + 'static> Core<E> {
+    pub fn new(cfg: crate::ShellConfig, proxy: Proxy<E>, gfx: Option<Gfx>) -> Self {
+        Self {
+            app_id: cfg.app_id,
+            theme_init: cfg.theme_init,
+            proxy,
+            gfx,
+            #[cfg(target_os = "macos")]
+            previews: Default::default(),
+            windows: HashMap::new(),
+            ids: HashMap::new(),
+            next_key: 1,
+            closed: Vec::new(),
+            focused: None,
+            accessory: cfg.accessory,
+            regular: !cfg.accessory,
+            launched_to_open: false,
+        }
+    }
+
     pub fn remove(&mut self, key: WindowKey) -> bool {
         let Some(state) = self.windows.remove(&key) else {
             return false;
@@ -67,10 +88,15 @@ impl<E: Send + 'static> Core<E> {
 /// [`Shell::proxy`] to reach the shell from other threads.
 pub struct Shell<'a, E: Send + 'static> {
     pub(crate) core: &'a mut Core<E>,
-    pub(crate) el: &'a ActiveEventLoop,
+    pub(crate) el: Option<&'a ActiveEventLoop>,
 }
 
 impl<E: Send + 'static> Shell<'_, E> {
+    /// A preview has no native event loop, windows, keyboard focus or desktop input.
+    pub fn offscreen(&self) -> bool {
+        self.el.is_none()
+    }
+
     /// Create a window and return its key right away. The window renders its
     /// first frame hidden and is shown afterwards, so it never flashes blank.
     /// If the window cannot be created the error is logged and the returned
@@ -78,6 +104,11 @@ impl<E: Send + 'static> Shell<'_, E> {
     pub fn open(&mut self, spec: WindowSpec) -> WindowKey {
         let key = self.core.next_key;
         self.core.next_key += 1;
+        #[cfg(target_os = "macos")]
+        if self.offscreen() {
+            self.core.previews.insert(key, spec);
+            return key;
+        }
         if let Err(e) = self.try_open(key, spec) {
             tracing::error!("opening window {key} failed: {e}");
         }
@@ -85,6 +116,7 @@ impl<E: Send + 'static> Shell<'_, E> {
     }
 
     fn try_open(&mut self, key: WindowKey, spec: WindowSpec) -> Result<()> {
+        let el = self.el.ok_or_else(|| snap_core::Error::unsupported("native window in offscreen renderer"))?;
         let opened_at = Instant::now();
         let mut attrs = Window::default_attributes()
             .with_title(spec.title.clone())
@@ -112,7 +144,7 @@ impl<E: Send + 'static> Shell<'_, E> {
             // Default sizes are made for a roomy screen. On a small one (a 13-inch laptop with larger text) the window
             // must still fit, and the OS does not pull a borderless window back onto the screen.
             if spec.is_app_window()
-                && let Some(area) = platform::app::new_window_area(self.el, spec.position)
+                && let Some(area) = platform::app::new_window_area(el, spec.position)
             {
                 min = min.map(|(mw, mh)| (mw.min(area.w), mh.min(area.h)));
                 let (min_w, min_h) = min.unwrap_or_default();
@@ -130,13 +162,14 @@ impl<E: Send + 'static> Shell<'_, E> {
                 attrs = attrs.with_position(p);
             }
         }
-        let attrs = platform::window_attributes(self.el, attrs, &spec, &self.core.app_id);
+        let attrs = platform::window_attributes(el, attrs, &spec, &self.core.app_id);
         let attrs = platform::app::chrome_attributes(attrs, &spec);
 
-        let (window, target) = match self.make_window(attrs.clone(), &spec) {
+        let gfx = self.core.gfx.as_mut().ok_or_else(|| snap_core::Error::unsupported("no native renderer"))?;
+        let (window, target) = match Self::make_window(gfx, el, attrs.clone(), &spec) {
             Ok(made) => made,
             // The backend may have a second choice (OpenGL to wgpu); the window it failed on is gone.
-            Err(e) if self.core.gfx.fall_back(&e) => self.make_window(attrs, &spec)?,
+            Err(e) if gfx.fall_back(&e) => Self::make_window(gfx, el, attrs, &spec)?,
             Err(e) => return Err(e),
         };
         platform::app::hook_edit(&window);
@@ -162,8 +195,10 @@ impl<E: Send + 'static> Shell<'_, E> {
         let mut state = WindowState::new(window.clone(), target, setup, ctx);
         // The adapter must exist before the window is first shown (it panics on a visible one); every window is created
         // hidden. It only reports to the loop when an accessibility client asks (see `Runner::accesskit`).
-        if window.is_visible() != Some(true) {
-            state.egui_state.init_accesskit(self.el, &window, self.core.proxy.event_loop());
+        if window.is_visible() != Some(true)
+            && let Some(proxy) = self.core.proxy.event_loop()
+        {
+            state.egui_state.init_accesskit(el, &window, proxy.clone());
         }
         self.core.ids.insert(window.id(), key);
         self.core.windows.insert(key, state);
@@ -172,8 +207,8 @@ impl<E: Send + 'static> Shell<'_, E> {
     }
 
     /// The native window with its native tweaks and drawing surface.
-    fn make_window(&mut self, attrs: WindowAttributes, spec: &WindowSpec) -> Result<(Arc<Window>, Target)> {
-        let window = Arc::new(self.core.gfx.create_window(self.el, attrs)?);
+    fn make_window(gfx: &mut Gfx, el: &ActiveEventLoop, attrs: WindowAttributes, spec: &WindowSpec) -> Result<(Arc<Window>, Target)> {
+        let window = Arc::new(gfx.create_window(el, attrs)?);
         platform::configure_window(&window, spec);
         if spec.pill {
             platform::set_pill(&window, true);
@@ -181,17 +216,26 @@ impl<E: Send + 'static> Shell<'_, E> {
         if let Some(r) = spec.cover {
             platform::place_cover(&window, r);
         }
-        let target = self.core.gfx.create_target(&window)?;
+        let target = gfx.create_target(&window)?;
         Ok((window, target))
     }
 
     /// Destroy a window. The app is told through [`ShellApp::closed`](crate::ShellApp::closed)
     /// once the current callback returns.
     pub fn close(&mut self, w: WindowKey) {
+        #[cfg(target_os = "macos")]
+        if self.core.previews.remove(&w).is_some() {
+            self.core.closed.push(w);
+            return;
+        }
         self.core.remove(w);
     }
 
     pub fn exists(&self, w: WindowKey) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.offscreen() {
+            return self.core.previews.contains_key(&w);
+        }
         self.core.windows.contains_key(&w)
     }
 
@@ -259,20 +303,24 @@ impl<E: Send + 'static> Shell<'_, E> {
 
     /// Whether this app is the one the user is in (macOS: the active app; elsewhere: one of its windows has focus).
     pub fn app_active(&self) -> bool {
-        platform::app_active(&mut self.core.windows.values().map(|s| s.window.as_ref()))
+        self.offscreen() || platform::app_active(&mut self.core.windows.values().map(|s| s.window.as_ref()))
     }
 
     /// Remember the app the user is in, before a window of ours takes the keyboard, so
     /// [`restore_focus`](Self::restore_focus) can hand it back. macOS only: Windows and X11 give the focus back to the
     /// window below by themselves when ours goes away.
     pub fn remember_focus(&mut self) {
-        platform::remember_frontmost();
+        if !self.offscreen() {
+            platform::remember_frontmost();
+        }
     }
 
     /// Hand the keyboard back to the app [`remember_focus`](Self::remember_focus) saw, when this app is still the
     /// active one. An accessory app whose last window was ordered out otherwise stays active with no key window.
     pub fn restore_focus(&mut self) {
-        platform::restore_frontmost();
+        if !self.offscreen() {
+            platform::restore_frontmost();
+        }
     }
 
     /// Height in points at the top of the window's screen that is hidden by a camera housing (MacBook notch); 0 where
@@ -332,7 +380,7 @@ impl<E: Send + 'static> Shell<'_, E> {
     /// The part of the monitor containing `at` (physical pixels) where windows belong, in physical pixels: without the
     /// menu bar and the Dock on macOS, the whole monitor elsewhere. For placing popup windows such as menus.
     pub fn work_area(&self, at: Point) -> Option<Rect> {
-        platform::app::work_area(self.el, at)
+        self.el.and_then(|el| platform::app::work_area(el, at))
     }
 
     pub fn set_always_on_top(&mut self, w: WindowKey, on: bool) {
@@ -380,10 +428,13 @@ impl<E: Send + 'static> Shell<'_, E> {
 
     /// Every monitor as (physical rect in virtual-desktop space, scale factor).
     pub fn monitors(&self) -> Vec<(Rect, f32)> {
-        platform::monitors(self.el)
+        self.el.map(platform::monitors).unwrap_or_else(|| vec![(Rect::new(0, 0, 2880, 1800), 2.0)])
     }
 
     pub fn scale_factor(&self, w: WindowKey) -> Option<f32> {
+        if self.offscreen() {
+            return self.exists(w).then_some(2.0);
+        }
         self.core.windows.get(&w).map(|s| s.window.scale_factor() as f32)
     }
 
@@ -404,6 +455,10 @@ impl<E: Send + 'static> Shell<'_, E> {
     }
 
     pub fn windows_with_tag(&self, tag: &str) -> Vec<WindowKey> {
+        #[cfg(target_os = "macos")]
+        if self.offscreen() {
+            return self.core.previews.iter().filter(|(_, s)| s.tag == tag).map(|(key, _)| *key).collect();
+        }
         let mut keys: Vec<_> = self.core.windows.iter().filter(|(_, s)| s.tag == tag).map(|(k, _)| *k).collect();
         keys.sort_unstable();
         keys
@@ -412,10 +467,17 @@ impl<E: Send + 'static> Shell<'_, E> {
     /// Stop the event loop; `run` returns after the current callback. When macOS asked the app to quit (logout,
     /// restart, Quit in the Dock) and waits for the answer, the answer is given instead and the OS ends the process.
     pub fn quit(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.offscreen() {
+            self.core.previews.clear();
+            return;
+        }
         if platform::app::allow_terminate() {
             return;
         }
-        self.el.exit();
+        if let Some(el) = self.el {
+            el.exit();
+        }
     }
 
     /// The OS started the app to open files or a URL (macOS: a document or a link opened from Finder or a browser).
@@ -426,7 +488,9 @@ impl<E: Send + 'static> Shell<'_, E> {
 
     /// Rebuild the macOS app menu, after the UI language changed. Nothing to do elsewhere.
     pub fn refresh_app_menu(&mut self) {
-        platform::app::build_menu();
+        if !self.offscreen() {
+            platform::app::build_menu();
+        }
     }
 }
 

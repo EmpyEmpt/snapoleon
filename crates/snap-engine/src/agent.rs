@@ -340,7 +340,7 @@ mod mac {
 
     /// The app resolves titles itself, since macOS withholds them from this process.
     pub(super) fn through_app(target: GrabTarget, mode: Relay) -> Result<Capture> {
-        if !snap_platform::ipc::instance_running() && (matches!(mode, Relay::Quiet) || !matches!(start_app(), AppStart::Answered)) {
+        if !snap_platform::ipc::instance_running() && (matches!(mode, Relay::Quiet) || !matches!(start_app(true), AppStart::Answered)) {
             return Err(host_permission_error());
         }
         let (request, path, reader) = match mode {
@@ -410,14 +410,25 @@ mod mac {
         NoAnswer,
     }
 
-    /// Start this installation's app in the tray through LaunchServices, so it is its own responsible process, and
-    /// wait until it answers on its IPC endpoint. Only an app bundle can be started this way.
-    pub fn start_app() -> AppStart {
+    /// Start the bundled app through LaunchServices after the caller has ruled out a running GUI via IPC.
+    /// Wait for the single-instance endpoint even when the caller has no further request.
+    pub fn start_app(background: bool) -> AppStart {
         let Some(bundle) = app_bundle() else {
             return AppStart::NotOpened;
         };
-        let opened =
-            Command::new("open").args(["-g", "-a"]).arg(&bundle).args(["--args", snap_platform::autostart::BACKGROUND_ARG]).status();
+        // A stdio MCP worker can outlive an update and still own a LaunchServices registration for this bundle.
+        // Reusing that registration can produce -600, or succeed without a GUI. Only the GUI owns the IPC socket.
+        // If two clients race to start it, the normal startup check and exclusive bind arbitrate between them.
+        let mut open = Command::new("/usr/bin/open");
+        open.arg("-n");
+        if background {
+            open.args(["-g", "-j"]);
+        }
+        open.arg(&bundle);
+        if background {
+            open.args(["--args", snap_platform::autostart::BACKGROUND_ARG]);
+        }
+        let opened = open.status();
         if !matches!(opened, Ok(status) if status.success()) {
             tracing::warn!("could not start {}: {opened:?}", bundle.display());
             return AppStart::NotOpened;

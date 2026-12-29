@@ -1,6 +1,11 @@
+[agent_tools]
+instructions = "Use look with a window ID for controls and visible text. Use find with the returned capture_id to locate or crop a phrase or role. Check ambiguous and truncated before choosing a result. Pass since to look for changes, or wait_for to watch_window for text, a control state or progress. {details}"
+
 [agent_tools.title]
 list_monitors = "List monitors"
 list_windows = "List windows"
+look = "Read a window"
+find = "Find text or a control"
 capture_screen = "Capture a monitor"
 capture_window = "Capture a window"
 capture_region = "Capture a desktop region"
@@ -17,6 +22,8 @@ permissions = "Check permissions"
 profile = "Show delivery statistics"
 
 [agent_tools.description]
+look = "Read one window in the background or supply a capture_id or local path. Combine visible OCR text with accessible controls, states, stable IDs and bounds. Use since for changes and find to inspect a result. Masked requests use OCR alone."
+find = "Locate a phrase, control role or element ID. Supply a window, capture_id or local path. Use crop for a preview of a unique match. Check count, ambiguous, truncated and accessibility. Stored images never trigger live accessibility reads."
 list_monitors = "Get monitor indices, desktop positions and dimensions in physical pixels, scale factors and the primary display."
 list_windows = "List windows front to back with IDs, app names, titles, PIDs and physical bounds. Windows also reports owned popups, root_owner_id, scale_factor and monitor-relative logical_rect. Check hint when titles are hidden."
 capture_screen = "Capture one monitor. Reuse the returned capture_id for crops, OCR or comparisons."
@@ -35,6 +42,13 @@ permissions = "Check privacy permissions for the server and the running Snapoleo
 profile = "Get the previous response’s size in bytes and the time it took to serialize and write. On macOS, also check OCR readiness or start preparing a local engine."
 
 [agent_tools.arg]
+enabled = "Require a known enabled or disabled state from accessibility."
+phrase = "Part of a visible label or accessible name, ignoring case and whitespace runs. A phrase must fit on one OCR line."
+stable_id = "Element ID from look or find. Prefer capture_id to crop the original observation."
+crop = "Preview only a unique match. Defaults to true for element. No image is returned for a missing or ambiguous target."
+look_output = "Defaults to metadata, or image for a target crop. Choose image without crop for a preview of the requested area."
+look_since = "Earlier look or find capture_id from the same window and region, or a full image file. Use the same privacy settings."
+changes_only = "With since, omit unchanged elements. Removed IDs remain in changes.removed."
 window_id = "Numeric window ID from list_windows."
 window = "Alias for id."
 title = "Part of a window title or app name. Supply either title or id. Prefer id for an exact match."
@@ -68,7 +82,7 @@ inspect_output = "Defaults to metadata. Requesting annotations or an element cro
 element = "Crop a control by its reference, such as e1. Keep the same filters and window layout."
 format = "Use lines or words for boxes in original image pixels, code for estimated indentation without detected line numbers, markdown_table or tsv for tables. Sokol estimates word bounds."
 ocr_query = "Find a case-insensitive substring in lines or words. Returns matching boxes. Unavailable for tables."
-ocr_engine = "For OCR only. Omit for saved settings. native uses system OCR, sokol always reads English and Russian on device, auto respects saved languages and can use local fallback."
+ocr_engine = "For OCR only. Omit for saved settings. native uses system OCR, sokol runs local multilingual recognition, auto checks saved languages and marks provisional results while Vision prepares."
 ocr_line = "Read a tight crop of a single line. Selects Sokol unless engine is auto. Omit for full images and tables."
 fast = "Use Apple Vision’s faster model with fewer supported languages."
 literal = "For code or identifiers, disable Apple Vision language correction or use Sokol’s greedy CTC output without script or spacing corrections."

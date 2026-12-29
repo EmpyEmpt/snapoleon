@@ -73,7 +73,35 @@ pub struct Dev {
     target: Option<WindowKey>,
 }
 
+/// The interactive harness is opt-in on macOS. A shot always stays offscreen.
+pub(crate) fn offscreen() -> bool {
+    cfg!(target_os = "macos")
+        && (std::env::var_os("SNAPOLEON_DEV_SHOT").is_some()
+            || std::env::var_os("SNAPOLEON_DEV").is_some() && std::env::var("SNAPOLEON_DEV_FOREGROUND").as_deref() != Ok("1"))
+}
+
+/// A dev preview cannot prompt to unlock the user's Keychain. Its history lives in portable data.
+pub(crate) fn preview_engine(settings: Settings) -> Engine {
+    use std::sync::Arc;
+    let history = snap_history::History::open_default().map_err(|e| tracing::warn!("preview history: {e}")).ok().map(Arc::new);
+    Engine::with_parts(settings, Arc::new(snap_core::secrets::MemoryStore::default()), history)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn preview(config: snap_shell::ShellConfig, app: App, path: &Path, delay: Duration) -> snap_core::Result<()> {
+    let image = snap_shell::render_preview(config, app, delay)?;
+    save_shot(&image, path, 2.0)
+}
+
 impl Dev {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn preview_output(&self) -> Option<(PathBuf, Duration)> {
+        if std::env::var_os("SNAPOLEON_DEV_SHARED_DATA").is_some() {
+            return None;
+        }
+        Some((self.shot.clone()?, self.shot_delay))
+    }
+
     pub fn from_env() -> Option<Dev> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         let view = var("SNAPOLEON_DEV")?;
@@ -95,13 +123,20 @@ impl App {
     /// Open the requested view with demo data and schedule the screenshot.
     pub(crate) fn dev_start(&mut self, sh: &mut Shell<AppEvent>) {
         let Some(dev) = self.dev.clone() else { return };
-        let screen = demo_screenshot();
+        let screen = if dev.view == "recorder" || dev.view == "video" && dev.video.is_some() { None } else { demo_screenshot() };
         let engine = self.engine.clone();
         let crop = |i: usize| screen.as_ref().map(|s| demo_crop(s, i));
         let opened = match dev.view.as_str() {
             "overlay" => {
                 let request = OverlayRequest { mode: overlay_mode(dev.mode.as_deref()), pipeline: None };
-                self.open_windows(sh, |cx| views::overlay::open(cx, request))
+                if sh.offscreen() || std::env::var_os("SNAPOLEON_DEV_SCREEN").is_some() {
+                    match screen {
+                        Some(image) => self.open_windows(sh, |cx| views::overlay::open_demo(cx, request, image)),
+                        None => Vec::new(),
+                    }
+                } else {
+                    self.open_windows(sh, |cx| views::overlay::open(cx, request))
+                }
             }
             "editor" => match screen {
                 Some(image) => {
@@ -134,7 +169,10 @@ impl App {
                 seed_history(&engine, screen.as_ref());
                 self.open_windows(sh, views::library::open)
             }
-            "text" => self.open_windows(sh, |cx| views::text::open(cx, "Recognised text".into(), DEMO_TEXT.into())),
+            "text" => {
+                let fixture = sh.offscreen().then(|| std::env::var("SNAPOLEON_DEV_TEXT").ok()).flatten();
+                self.open_windows(sh, |cx| views::text::open(cx, String::new(), fixture.unwrap_or_else(|| DEMO_TEXT.into())))
+            }
             "settings" => {
                 let page = dev.page.as_deref().and_then(SettingsPage::from_key);
                 self.open_windows(sh, |cx| views::settings::open(cx, page))
@@ -182,7 +220,7 @@ impl App {
             sh.quit();
             return;
         }
-        if dev.shot.is_some() {
+        if !sh.offscreen() && dev.shot.is_some() {
             let proxy = sh.proxy();
             std::thread::spawn(move || {
                 std::thread::sleep(dev.shot_delay);
@@ -193,6 +231,9 @@ impl App {
 
     /// Screenshot the dev view's window, then quit.
     pub(crate) fn dev_shot(&mut self, sh: &mut Shell<AppEvent>) {
+        if sh.offscreen() {
+            return;
+        }
         let Some((path, target)) = self.dev.as_ref().and_then(|d| Some((d.shot.clone()?, d.target?))) else { return };
         let proxy = sh.proxy();
         let Some(native) = sh.native_id(target) else {
@@ -216,10 +257,14 @@ impl App {
 /// Never put another application's pixels in a dev screenshot when the target disappears.
 fn take_shot(native: u64, path: &Path) -> snap_core::Result<()> {
     let capture = snap_capture::capture_window(native, &CaptureOptions::default())?;
+    save_shot(&capture.image, path, capture.scale_factor)
+}
+
+fn save_shot(image: &RgbaImage, path: &Path, scale: f32) -> snap_core::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    snap_image::encode::save(&capture.image, path, ImageFormat::Png, 90, false, Some(capture.scale_factor))?;
+    snap_image::encode::save(image, path, ImageFormat::Png, 90, false, Some(scale))?;
     Ok(())
 }
 
@@ -227,6 +272,7 @@ fn overlay_mode(name: Option<&str>) -> OverlayMode {
     match name.unwrap_or("region") {
         "window" => OverlayMode::Window,
         "element" => OverlayMode::Element,
+        "find" => OverlayMode::Find,
         "ocr" => OverlayMode::Ocr,
         "codes" => OverlayMode::Codes,
         "translate" => OverlayMode::Translate,
@@ -242,9 +288,12 @@ fn overlay_mode(name: Option<&str>) -> OverlayMode {
 
 /// A real screenshot of the primary monitor, or the picture `SNAPOLEON_DEV_SCREEN` names: README and store screenshots
 /// must not carry whatever happens to be on the developer's screen, and a fixed picture makes them reproducible.
-fn demo_screenshot() -> Option<RgbaImage> {
+pub(crate) fn demo_screenshot() -> Option<RgbaImage> {
     if let Some(path) = std::env::var_os("SNAPOLEON_DEV_SCREEN") {
         return image::open(&path).map(|i| i.to_rgba8()).map_err(|e| tracing::warn!("SNAPOLEON_DEV_SCREEN: {e}")).ok();
+    }
+    if offscreen() {
+        return None;
     }
     let monitors = snap_capture::monitors().ok()?;
     let primary = monitors.iter().find(|m| m.is_primary).or(monitors.first())?;

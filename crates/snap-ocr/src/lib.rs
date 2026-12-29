@@ -7,6 +7,7 @@
 //! explicit per-call choice, see [`OcrBackend`] and [`OcrSession`].
 
 pub mod codes;
+mod find;
 mod layout;
 mod platform;
 mod request;
@@ -25,8 +26,10 @@ use serde::{Deserialize, Serialize};
 use snap_core::settings::{OcrEngine, OcrSettings, SokolMode};
 use snap_core::{Error, RectF, Result, RgbaImage, Settings, t, tf};
 
+pub use find::{OcrMatch, nfc_lowercase};
 pub use request::{
-    OcrBackend, OcrOptions, OcrSession, OcrUpdateStats, sokol_compiled, sokol_device, sokol_model_step, sokol_supports_languages,
+    OcrBackend, OcrOptions, OcrSession, OcrUpdateStats, sokol_compiled, sokol_device, sokol_languages, sokol_model_step,
+    sokol_supports_languages,
 };
 
 /// One recognised word. `confidence` is 0..1; engines that do not report one
@@ -43,6 +46,15 @@ pub struct OcrLine {
     pub text: String,
     pub rect: RectF,
     pub words: Vec<OcrWord>,
+    /// Recognized language (ISO 639-1, mul or und) when the reader supplies it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Script of the recognized text (ISO 15924).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    /// Evidence strength for the language label, independent of OCR confidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language_confidence: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -50,8 +62,12 @@ pub struct OcrResult {
     pub lines: Vec<OcrLine>,
     /// Language the engine used (BCP-47 tag or engine specific code).
     pub language: Option<String>,
-    /// Engine that produced the result: `windows`, `vision`, `sokol`, `tesseract` or `ocrs`.
+    /// Reader that produced the result. A routed Sokol process reports `sokol+local-packs`.
     pub engine: String,
+    /// An uncertain automatic read returned before the system reader was warm.
+    /// Do not persist it in an OCR response cache.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provisional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -234,7 +250,12 @@ pub fn prepare_mcp(settings: &OcrSettings, backend: OcrBackend) -> Result<()> {
     }
     if backend != OcrBackend::Native {
         #[cfg(all(target_os = "macos", feature = "sokol"))]
-        platform::sokol::persistent(backend == OcrBackend::Sokol || sokol_supports_languages(&settings.languages))?;
+        {
+            platform::sokol::persistent(backend == OcrBackend::Sokol || sokol_supports_languages(&settings.languages))?;
+            if backend == OcrBackend::Sokol {
+                platform::sokol::prepare_packs(true);
+            }
+        }
         #[cfg(not(all(target_os = "macos", feature = "sokol")))]
         return Err(Error::unsupported(t("ocr.error.sokol_disabled")));
     }
@@ -255,6 +276,8 @@ fn queue_warmup(s: &OcrSettings, enabled: bool) {
     if let Err(e) = platform::sokol::persistent(_sokol) {
         tracing::debug!("Sokol OCR warm-up: {e}");
     }
+    #[cfg(all(target_os = "macos", feature = "sokol"))]
+    platform::sokol::prepare_packs(enabled && OcrBackend::saved(s) == OcrBackend::Sokol);
     if let Err(e) = queue_vision(vision.then_some(s.languages.as_slice()), false) {
         tracing::debug!("text recognition warm-up: {e}");
     }

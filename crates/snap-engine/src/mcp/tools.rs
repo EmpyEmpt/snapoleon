@@ -18,8 +18,10 @@ use store::Store;
 
 mod deliver;
 mod inspect;
+mod look;
 mod observe;
-mod ocr;
+pub(super) mod ocr;
+pub(super) mod scene;
 mod schema;
 mod store;
 pub(super) use store::Frame;
@@ -175,6 +177,7 @@ impl Tools {
                 Ok(Output::data(json!({"id":id,"stopped":self.streams.stop(id)})))
             }
             "inspect_window" => self.inspect_window(args),
+            "look" | "find" => self.look(args, cancelled),
             "pin_capture" => {
                 let ttl = flag(args, "pin", true)?.then(|| number(args, "ttl_seconds", 1, 3600, 600)).transpose()?;
                 Ok(Output::data(self.store.pin(stored_id(args)?, ttl)?))
@@ -199,7 +202,9 @@ impl Tools {
         let frame = match (args.get("path"), args.get("capture_id")) {
             (Some(_), None) => {
                 let img = snap_image::encode::load(Path::new(required(args, "path")?))?;
-                Arc::new(Frame::new(CaptureId::new().0, Arc::new(img), None, None, 1., Default::default(), json!({})))
+                let id = CaptureId::new().0;
+                let details = json!({"capture_id":id, "source":"file"});
+                Arc::new(Frame::new(id, Arc::new(img), None, None, 1., Default::default(), details))
             }
             (None, Some(_)) => self.lookup(required(args, "capture_id")?)?,
             _ => return Err(Error::invalid(t("mcp.error.needs_source"))),
@@ -227,7 +232,11 @@ impl Tools {
         }
         // A mask changes pixels but retains the original display mapping, even
         // if the desktop has since been rearranged.
-        Ok(Arc::new(Frame::new(CaptureId::new().0, Arc::new(img), frame.screen_rect, window, frame.scale, frame.layout.clone(), details)))
+        let mut masked =
+            Frame::new(CaptureId::new().0, Arc::new(img), frame.screen_rect, window, frame.scale, frame.layout.clone(), details);
+        masked.source_size = frame.source_size;
+        masked.privacy = policy.scope();
+        Ok(Arc::new(masked))
     }
 
     fn lookup(&self, id: &str) -> Result<Arc<Frame>> {

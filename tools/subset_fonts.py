@@ -56,7 +56,8 @@ def used_icon_codepoints() -> list[int]:
     icon_rs = ROOT / "crates" / "snap-ui" / "src" / "icon.rs"
     names = {m[0]: int(m[1], 16) for m in re.findall(r'pub const (\w+): &str = "\\u\{([0-9A-Fa-f]+)\}"', icon_rs.read_text(encoding="utf8"))}
     seen: set[str] = set()
-    word = re.compile(r"\b[A-Z][A-Z0-9_]+\b")
+    # X is the close and clear glyph used throughout the application.
+    word = re.compile(r"\b[A-Z][A-Z0-9_]*\b")
     for base in ("crates", "apps"):
         for path in (ROOT / base).rglob("*.rs"):
             if path == icon_rs:
