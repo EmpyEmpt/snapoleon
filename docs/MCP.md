@@ -21,7 +21,10 @@ can also have `enabled`, `checked` or `selected`. Missing states are unknown.
 | `ax+ocr` | A control with the same caption and overlapping visible text. |
 
 Use **`find`** with the returned `capture_id` to search exactly those pixels and controls, even after
-the window changes. For example, a heading and a disabled button might both say “Export package”.
+the window changes. A replay of a `look` or `find` capture inherits the original engine unless you
+request another one. Repeat any nondefault recognition flags and file region for a cache hit.
+A new privacy mask creates a separate image with its own settings. For example, a heading and
+a disabled button might both say “Export package”.
 
 ```json
 {"capture_id":"previous_capture_id","query":"export package","role":"button","enabled":false,"crop":true}

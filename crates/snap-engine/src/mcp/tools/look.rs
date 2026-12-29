@@ -46,14 +46,14 @@ impl Tools {
     pub(super) fn look(&self, args: &Value, cancelled: &AtomicBool) -> Result<Output> {
         let start = Instant::now();
         let check = || if cancelled.load(Ordering::Acquire) { Err(Error::Cancelled) } else { Ok(()) };
-        let options = ocr::options(args)?;
+        let mut options = ocr::options(args)?;
         let region = render::region(args)?;
         let limit = number(args, "limit", 1, 200, 50)? as usize;
         let max_side = number(args, "max_side", 64, 4096, MAX_IMAGE_SIDE.into())? as u32;
         let before = baseline(args)?.map(|id| self.lookup(id)).transpose()?;
         let mut profile = json!({});
         let replay = args.get("capture_id").is_some() || args.get("path").is_some();
-        let frame = if replay {
+        let mut frame = if replay {
             self.source(args)?
         } else {
             let mut policy = privacy::Privacy::parse(&self.engine, args)?;
@@ -83,6 +83,14 @@ impl Tools {
             }
         }
         let store = !replay || args.get("path").is_some() || args.get("privacy").is_some();
+        // A follow-up search belongs to the original observation. Selecting the
+        // desktop default here can discard the cached text and start a cold model.
+        if args.get("engine").is_none() && !options.line {
+            options.engine = frame.observation_engine;
+        }
+        if store {
+            Arc::make_mut(&mut frame).observation_engine = options.engine;
+        }
         let pending = store.then(|| self.store.put(&frame, None)).transpose()?;
         let ocr_region = if replay { region } else { None };
         let tick = Instant::now();

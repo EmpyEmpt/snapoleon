@@ -31,6 +31,7 @@ pub(in crate::mcp) struct Frame {
     pub(super) layout: Layout,
     pub(super) details: Value,
     pub(super) controls: Option<Arc<Controls>>,
+    pub(super) observation_engine: snap_ocr::OcrBackend,
     pub(super) privacy: Option<privacy::Scope>,
     pub(super) source_size: (u32, u32),
 }
@@ -46,7 +47,19 @@ impl Frame {
         details: Value,
     ) -> Self {
         let source_size = image.dimensions();
-        Self { id, image, screen_rect, window, scale, layout, details, controls: None, privacy: None, source_size }
+        Self {
+            id,
+            image,
+            screen_rect,
+            window,
+            scale,
+            layout,
+            details,
+            controls: None,
+            observation_engine: Default::default(),
+            privacy: None,
+            source_size,
+        }
     }
 
     pub(in crate::mcp) fn window_region(&self) -> Rect {
