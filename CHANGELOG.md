@@ -2,12 +2,13 @@
 
 All notable changes to Snapoleon. Versions follow [Semantic Versioning](https://semver.org).
 
-## [0.6.3] - 2026-12-29
+## [0.6.4] - 2026-12-30
 
 ### Window capture for MCP clients
 
 - On Windows and Linux, `capture_window` now takes a fresh snapshot of the requested window even if a client sends `live: true`. The response reports `source: "snapshot"`. The same region, privacy masks and comparison options apply.
 - The server describes streaming and the `watch_window` default for the current host. macOS 14 and later keep ScreenCaptureKit streaming.
+- On X11, Snapoleon can find windows by title when an application only sets the older WM_NAME property.
 
 Reconnect MCP clients after upgrading. This release includes [0.6.2](https://github.com/EmpyEmpt/snapoleon/releases/tag/v0.6.2), with Windows Sokol OCR, safer file saves and fixes for masked frames and closed pipes. Windows installers are unsigned. The Mac app has an ad hoc signature.
 

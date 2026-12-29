@@ -194,7 +194,7 @@ Ordinary `capture_window` requests take a fresh screenshot. On macOS 14 or newer
 cursor-free ScreenCaptureKit stream with `"live":true`. A `watch_window` request uses live sampling
 when available by default. Set `"live":false` for individual screenshots.
 
-On Windows and Linux both tools use fresh snapshots. From 0.6.3, a cross-platform client can
+On Windows and Linux both tools use fresh snapshots. From 0.6.4, a cross-platform client can
 send `"live":true` without changing the target or getting a macOS stream error. The response
 reports `"source":"snapshot"`. There is no stream to close. On older versions omit `live`.
 

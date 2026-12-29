@@ -22,6 +22,50 @@ fn connect() -> Result<(Connection, x::Window)> {
     Ok((conn, root))
 }
 
+/// xcap only tries COMPOUND_TEXT for WM_NAME when _NET_WM_NAME is missing.
+/// Batch the remaining lookups on one connection, leaving modern titles alone.
+pub(super) fn fill_missing_titles(windows: &mut [crate::WindowInfo]) {
+    let mut missing = windows.iter_mut().filter(|w| w.title.chars().all(|c| c == '\0' || c.is_whitespace())).peekable();
+    if missing.peek().is_none() {
+        return;
+    }
+    let Ok((conn, _)) = connect() else { return };
+    let utf8 = conn.send_request(&x::InternAtom { only_if_exists: true, name: b"UTF8_STRING" });
+    let mut pending = Vec::new();
+    for w in missing {
+        w.title.clear();
+        let Ok(id) = u32::try_from(w.id) else { continue };
+        let cookie = conn.send_request(&x::GetProperty {
+            delete: false,
+            window: xcb::XidNew::new(id),
+            property: x::ATOM_WM_NAME,
+            r#type: x::ATOM_ANY,
+            long_offset: 0,
+            long_length: 1024,
+        });
+        pending.push((w, cookie));
+    }
+    let utf8 = conn.wait_for_reply(utf8).ok().map(|reply| reply.atom());
+    for (w, cookie) in pending {
+        let Ok(reply) = conn.wait_for_reply(cookie) else { continue };
+        if reply.format() != 8 || reply.r#type() == x::ATOM_NONE {
+            continue;
+        }
+        let bytes = reply.value::<u8>().split(|&b| b == 0).next().unwrap_or_default();
+        let title = if reply.r#type() == x::ATOM_STRING {
+            xcb::Lat1Str::from_bytes(bytes).to_utf8().into_owned()
+        } else if Some(reply.r#type()) == utf8 {
+            let Ok(text) = std::str::from_utf8(bytes) else { continue };
+            text.to_owned()
+        } else {
+            continue;
+        };
+        if !title.trim().is_empty() {
+            w.title = title;
+        }
+    }
+}
+
 /// Pointer position in root-window pixels. `None` without an X server (pure Wayland).
 pub fn pointer() -> Option<(f64, f64)> {
     let (conn, root) = connect().ok()?;

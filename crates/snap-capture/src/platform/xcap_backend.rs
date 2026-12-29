@@ -90,14 +90,16 @@ pub(crate) fn windows() -> Result<Vec<WindowInfo>> {
     let mut list: Vec<(i32, WindowInfo)> = all.iter().filter_map(|w| describe(w, own_pid)).collect();
     // xcap's z grows towards the viewer; ours is 0 = front-most.
     list.sort_by_key(|(z, _)| std::cmp::Reverse(*z));
-    Ok(list
+    let mut windows: Vec<_> = list
         .into_iter()
         .enumerate()
         .map(|(i, (_, mut w))| {
             w.z = i as u32;
             w
         })
-        .collect())
+        .collect();
+    linux::fill_missing_titles(&mut windows);
+    Ok(windows)
 }
 
 pub(crate) fn foreground_window() -> Option<WindowInfo> {

@@ -34,11 +34,11 @@ the same app to annotate a screenshot, copy a table or trim a recording.
 
 ## Download
 
-| Platform | Download 0.6.3 |
+| Platform | Download 0.6.4 |
 | --- | --- |
-| macOS 14+ | [Universal DMG](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.3/Snapoleon-0.6.3-macos-universal.dmg) for Apple silicon and Intel |
-| Windows 10 and 11 | [x64 setup](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.3/Snapoleon-0.6.3-windows-x64-setup.exe) · [Arm64 setup](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.3/Snapoleon-0.6.3-windows-arm64-setup.exe) |
-| Linux | [x86_64 AppImage](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.3/Snapoleon-0.6.3-linux-x86_64.AppImage) · [Arm64 AppImage](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.3/Snapoleon-0.6.3-linux-aarch64.AppImage) |
+| macOS 14+ | [Universal DMG](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.4/Snapoleon-0.6.4-macos-universal.dmg) for Apple silicon and Intel |
+| Windows 10 and 11 | [x64 setup](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.4/Snapoleon-0.6.4-windows-x64-setup.exe) · [Arm64 setup](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.4/Snapoleon-0.6.4-windows-arm64-setup.exe) |
+| Linux | [x86_64 AppImage](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.4/Snapoleon-0.6.4-linux-x86_64.AppImage) · [Arm64 AppImage](https://github.com/EmpyEmpt/snapoleon/releases/download/v0.6.4/Snapoleon-0.6.4-linux-aarch64.AppImage) |
 
 [All releases and checksums](https://github.com/EmpyEmpt/snapoleon/releases/latest) include
 portable Windows ZIPs, an x64 MSI, Linux Debian packages and tarballs.
